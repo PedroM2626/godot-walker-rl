@@ -141,33 +141,27 @@ def convert_mlagents_to_godot_rl(input_path: str, output_path: str) -> None:
 
     # -- Add state_ins input --
     state_ins_input = helper.make_tensor_value_info(
-        "state_ins", TensorProto.FLOAT, [1]
+        "state_ins", TensorProto.FLOAT, ["batch", 1]
     )
     graph.input.append(state_ins_input)
 
     # -- Build new outputs --
     # output tensor (renamed from the action output)
     output_info = helper.make_tensor_value_info(
-        "output", TensorProto.FLOAT, [1, action_size]
+        "output", TensorProto.FLOAT, ["batch", action_size]
     )
 
-    # state_outs: a constant zero tensor
-    state_outs_const = numpy_helper.from_array(
-        np.array([0.0], dtype=np.float32), name="state_outs_const"
-    )
-    graph.initializer.append(state_outs_const)
-
-    # Identity node to produce state_outs from the constant
+    # Identity node to produce state_outs from state_ins
     identity_node = helper.make_node(
         "Identity",
-        inputs=["state_outs_const"],
+        inputs=["state_ins"],
         outputs=["state_outs"],
         name="state_outs_identity"
     )
     graph.node.append(identity_node)
 
     state_outs_info = helper.make_tensor_value_info(
-        "state_outs", TensorProto.FLOAT, [1]
+        "state_outs", TensorProto.FLOAT, ["batch", 1]
     )
 
     # Clear old outputs and set new ones
@@ -189,9 +183,9 @@ def convert_mlagents_to_godot_rl(input_path: str, output_path: str) -> None:
     onnx.save(model, output_path)
     print(f"Converted model saved to: {output_path}")
     print(f"  Input 'obs': [batch, {obs_size}]")
-    print(f"  Input 'state_ins': [1]")
+    print(f"  Input 'state_ins': [batch, 1]")
     print(f"  Output 'output': [batch, {action_size}]")
-    print(f"  Output 'state_outs': [1]")
+    print(f"  Output 'state_outs': [batch, 1]")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ const SyncScript = preload("res://addons/godot_rl_agents/sync.gd")
 @export var time_scale := 1.0
 @export var num_envs := 1
 @export var env_spacing := 30.0
+@export var onnx_model_path: String = "res://models/walker-agent-godot.onnx"
 
 var sync_node: Node
 
@@ -13,7 +14,10 @@ func _ready() -> void:
 	Engine.time_scale = time_scale
 	
 	# Set model path on all agents first
-	var onnx_path = "res://results/V1/model.onnx"
+	var onnx_path = onnx_model_path
+	if onnx_path == "":
+		onnx_path = "res://models/walker-agent-godot.onnx"
+		
 	print("Walker: Initializing agents with model: ", onnx_path)
 	
 	var agent_count = 0

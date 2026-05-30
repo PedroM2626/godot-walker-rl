@@ -283,20 +283,23 @@ func get_obs() -> Dictionary:
 		obs.append(-local_pos.z) # Invert Z
 		
 		# Rotation (4)
-		obs.append(local_rot.x)
-		obs.append(local_rot.y)
-		obs.append(-local_rot.z) # Invert Z
-		obs.append(-local_rot.w) # Invert W
+		# Unity Quat = (-Godot X, -Godot Y, Godot Z, Godot W)
+		obs.append(-local_rot.x)
+		obs.append(-local_rot.y)
+		obs.append(local_rot.z)
+		obs.append(local_rot.w)
 		
 		# Local Velocity (3)
+		# Unity Vel = (Godot X, Godot Y, -Godot Z)
 		obs.append(local_vel.x)
 		obs.append(local_vel.y)
-		obs.append(-local_vel.z) # Invert Z
+		obs.append(-local_vel.z) 
 		
 		# Local Angular Velocity (3)
-		obs.append(-local_ang_vel.x) # Invert X
-		obs.append(-local_ang_vel.y) # Invert Y
-		obs.append(-local_ang_vel.z) # Invert Z
+		# Unity AngVel = (-Godot X, -Godot Y, Godot Z)
+		obs.append(-local_ang_vel.x) 
+		obs.append(-local_ang_vel.y) 
+		obs.append(local_ang_vel.z)
 	
 	# 2. Joint observations (15 joints * 1 value = 15)
 	for i in range(1, 16): # Force exactly 15 iterations for joints 1-15
@@ -397,11 +400,12 @@ func _apply_torques(torque_actions: Array) -> void:
 		if part:
 			var idx = i * 3
 			if idx + 2 < torque_actions.size():
-				# Convert Unity global torque (X, Y, Z) to Godot global torque (X, Y, -Z)
+				# Convert Unity global torque (X, Y, Z) to Godot global torque (-X, -Y, Z)
+				# Torque is a pseudo-vector, so when Z is flipped (handedness change), X and Y torques are inverted.
 				var global_torque = Vector3(
-					float(torque_actions[idx]), 
-					float(torque_actions[idx + 1]), 
-					-float(torque_actions[idx + 2])
+					-float(torque_actions[idx]), 
+					-float(torque_actions[idx + 1]), 
+					float(torque_actions[idx + 2])
 				) * clamped_torque
 				
 				part.apply_torque(global_torque)
