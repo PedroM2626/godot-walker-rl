@@ -131,7 +131,7 @@ func build_ragdoll() -> void:
 
 	var thigh_l_joint = _create_joint("Thigh_l_joint", thigh_l, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-90.0, -30.0, -20.0), Vector3(30.0, 30.0, 20.0))
+		Vector3(-30.0, -30.0, -20.0), Vector3(90.0, 30.0, 20.0))
 	add_child(thigh_l_joint)
 
 	var shin_l_joint = _create_joint("Shin_l_joint", shin_l, thigh_l,
@@ -146,7 +146,7 @@ func build_ragdoll() -> void:
 
 	var thigh_r_joint = _create_joint("Thigh_r_joint", thigh_r, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-90.0, -30.0, -20.0), Vector3(30.0, 30.0, 20.0))
+		Vector3(-30.0, -30.0, -20.0), Vector3(90.0, 30.0, 20.0))
 	add_child(thigh_r_joint)
 
 	var shin_r_joint = _create_joint("Shin_r_joint", shin_r, thigh_r,
@@ -161,12 +161,12 @@ func build_ragdoll() -> void:
 
 	var arm_l_joint = _create_joint("Arm_l_joint", arm_l, chest,
 		Vector3(0.550, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-60.0, -100.0, 0.0), Vector3(120.0, 100.0, 0.0))
+		Vector3(-120.0, -100.0, 0.0), Vector3(60.0, 100.0, 0.0))
 	add_child(arm_l_joint)
 
 	var forearm_l_joint = _create_joint("Forearm_l_joint", forearm_l, arm_l,
 		Vector3(0.500, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
+		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
 	add_child(forearm_l_joint)
 
 	var hand_l_joint = _create_joint("Hand_l_joint", hand_l, forearm_l,
@@ -176,12 +176,12 @@ func build_ragdoll() -> void:
 
 	var arm_r_joint = _create_joint("Arm_r_joint", arm_r, chest,
 		Vector3(-0.550, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-60.0, -100.0, 0.0), Vector3(120.0, 100.0, 0.0))
+		Vector3(-120.0, -100.0, 0.0), Vector3(60.0, 100.0, 0.0))
 	add_child(arm_r_joint)
 
 	var forearm_r_joint = _create_joint("Forearm_r_joint", forearm_r, arm_r,
 		Vector3(-0.500, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
+		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
 	add_child(forearm_r_joint)
 
 	var hand_r_joint = _create_joint("Hand_r_joint", hand_r, forearm_r,

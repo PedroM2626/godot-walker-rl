@@ -72,9 +72,9 @@ func initialize_from_ragdoll() -> void:
 	_find_joints()
 	_save_initial_state()
 	
-	# Initialize spring tracking
+	# Initialize joint spring values
 	joint_spring_values.clear()
-	for i in range(joints.size()):
+	for i in range(16):
 		joint_spring_values.append(1.0)
 	
 	# Connect collision signals for fall detection
@@ -375,6 +375,9 @@ func set_action(action) -> void:
 	
 	if action_values.size() < 66:
 		return
+	
+	var torque_action_size = 48
+	var spring_action_size = 16
 	
 	# Extract sub-actions and store them for _physics_process
 	current_torque_actions = action_values.slice(0, torque_action_size)
