@@ -23,7 +23,7 @@ var joint_spring_values: Array = []
 
 ## Settings (matching Unity values but scaled for Godot physics if needed)
 var max_torque_magnitude: float = 100.0
-var max_spring_value: float = 1000.0
+var max_spring_value: float = 10000.0
 
 @export var torque_multiplier: float = 1.0 # Matched to Unity
 @export var spring_multiplier: float = 1.0 # Matched to Unity
@@ -284,10 +284,21 @@ func get_obs() -> Dictionary:
 		
 		# Rotation (4)
 		# Unity Quat = (-Godot X, -Godot Y, Godot Z, Godot W)
-		obs.append(-local_rot.x)
-		obs.append(-local_rot.y)
-		obs.append(local_rot.z)
-		obs.append(local_rot.w)
+		var q_x = -local_rot.x
+		var q_y = -local_rot.y
+		var q_z = local_rot.z
+		var q_w = local_rot.w
+		
+		if q_w < 0.0:
+			q_x = -q_x
+			q_y = -q_y
+			q_z = -q_z
+			q_w = -q_w
+			
+		obs.append(q_x)
+		obs.append(q_y)
+		obs.append(q_z)
+		obs.append(q_w)
 		
 		# Local Velocity (3)
 		# Unity Vel = (Godot X, Godot Y, -Godot Z)

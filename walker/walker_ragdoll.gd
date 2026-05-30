@@ -51,16 +51,16 @@ func _ready() -> void:
 
 func build_ragdoll() -> void:
 	# ===== HIPS =====
-	hips = _create_body_part("Hips", Vector3(0.000, 3.670, 0.000), 15.0, _capsule_shape(0.642, 0.782, true))
+	hips = _create_body_part("Hips", Vector3(0.000, 3.670, 0.000), 15.0, _capsule_shape(0.366, 1.284))
 	add_child(hips)
 
-	# ===== CHEST =====
-	chest = _create_body_part("Chest", Vector3(0.000, 5.158, 0.000), 8.0, _capsule_shape(0.754, 0.992, true))
-	add_child(chest)
-
 	# ===== SPINE =====
-	spine = _create_body_part("Spine", Vector3(0.000, 4.353, 0.000), 10.0, _capsule_shape(0.543, 0.562, true))
+	spine = _create_body_part("Spine", Vector3(0.000, 4.353, 0.000), 10.0, _capsule_shape(0.525, 0.886))
 	add_child(spine)
+
+	# ===== CHEST =====
+	chest = _create_body_part("Chest", Vector3(0.000, 5.158, 0.000), 8.0, _capsule_shape(0.384, 1.509))
+	add_child(chest)
 
 	# ===== HEAD =====
 	head = _create_body_part("Head", Vector3(0.000, 6.520, 0.000), 6.0, _sphere_shape(0.650))
@@ -216,8 +216,7 @@ func _create_body_part(part_name: String, pos: Vector3, mass: float, shape: Shap
 	col.shape = shape
 	col.name = part_name + "Col"
 	
-	# Adjust orientation for arms if capsule
-	if shape is CapsuleShape3D and "Arm" in part_name:
+	if shape is CapsuleShape3D and (part_name == "Hips" or part_name == "Chest" or "Arm" in part_name):
 		col.rotation_degrees.z = 90
 		
 	body.add_child(col)
