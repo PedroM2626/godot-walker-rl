@@ -265,15 +265,15 @@ func get_obs() -> Dictionary:
 			var inv_parent_trans = parent_node.global_transform.inverse()
 			local_pos = inv_parent_trans * part.global_position
 			local_rot = Quaternion(inv_parent_trans.basis * part.global_transform.basis)
-			local_vel = inv_parent_trans.basis * part.linear_velocity
-			local_ang_vel = inv_parent_trans.basis * part.angular_velocity
+			local_vel = part.linear_velocity
+			local_ang_vel = part.angular_velocity
 		else:
 			# Root (Hips) observations are relative to the agent root node
 			var inv_root_trans = ragdoll_root.global_transform.inverse()
 			local_pos = ragdoll_root.to_local(part.global_position)
 			local_rot = Quaternion(inv_root_trans.basis * part.global_transform.basis)
-			local_vel = inv_root_trans.basis * part.linear_velocity
-			local_ang_vel = inv_root_trans.basis * part.angular_velocity
+			local_vel = part.linear_velocity
+			local_ang_vel = part.angular_velocity
 		
 		# Mapping: Pos/LinVel -> (x, y, -z) | Quat -> (x, y, -z, -w) | AngVel -> (-x, -y, -z)
 		
@@ -303,10 +303,11 @@ func get_obs() -> Dictionary:
 	
 	# 2. Joint observations (15 joints * 1 value = 15)
 	for i in range(1, 16): # Force exactly 15 iterations for joints 1-15
-		var spring_val = 0.0
-		if i < joints.size() and i < joint_spring_values.size():
-			spring_val = joint_spring_values[i] / max_spring_value
-		obs.append(clamp(spring_val, 0.0, 1.0))
+		if i < joints.size() and joints[i] and current_spring_actions.size() > i:
+			obs.append(float(current_spring_actions[i]))
+		else:
+			var spring_val = joint_spring_values[i] / max_spring_value
+			obs.append(clamp(spring_val, 0.0, 1.0))
 	
 	# FINAL SANITY CHECK
 	if obs.size() != 223:

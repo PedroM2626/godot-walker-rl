@@ -33,7 +33,7 @@ func _ready() -> void:
 	sync_node.process_mode = Node.PROCESS_MODE_ALWAYS
 	sync_node.control_mode = SyncScript.ControlModes.ONNX_INFERENCE
 	sync_node.onnx_model_path = onnx_path
-	sync_node.action_repeat = 4
+	sync_node.action_repeat = 5
 	add_child(sync_node)
 	
 	# The base environment is already in the scene tree
