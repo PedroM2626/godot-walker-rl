@@ -144,7 +144,8 @@ func reset() -> void:
 	current_episode += 1
 	# We don't reset total_reward or total_steps here to keep them cumulative for the HUD
 	reward = 0.0
-	done = false
+	# We intentionally do NOT set done = false here!
+	# The SyncNode MUST read done=true via get_done() before it clears it.
 	
 	# 1. Restore all body parts to initial GLOBAL state
 	for i in range(body_parts.size()):
@@ -462,83 +463,17 @@ func _apply_movement(forward_action: float, upward_action: float) -> void:
 		var upward_force = Vector3.UP * upward_action * 10.0
 		root_body.apply_central_force(forward_force + upward_force)
 
-func get_obs() -> Dictionary:
-	var obs = []
-	
-	if body_parts.size() == 0 or not objective_node:
-		# Return zeroed observation if not initialized
-		var zeroed = []
-		zeroed.resize(223)
-		zeroed.fill(0.0)
-		return {"obs": zeroed}
-	
-	var hips_body = body_parts[0]
-	var hips_transform = hips_body.global_transform
-	
-	# 1. Target Position (Relative to Hips) - 3 values
-	var target_local = hips_transform.affine_inverse() * objective_node.global_position
-	obs.append(target_local.x)
-	obs.append(target_local.y)
-	obs.append(target_local.z)
-	
-	# 2. Hips Data (Height, Velocity, Angular Velocity, Rotation) - 13 values
-	# Note: In Unity, local rotation is relative to the root. We'll use basis vectors or Quaternions.
-	var hips_quat = Quaternion(hips_transform.basis).normalized()
-	obs.append(hips_quat.x)
-	obs.append(hips_quat.y)
-	obs.append(hips_quat.z)
-	obs.append(hips_quat.w)
-	
-	obs.append(hips_body.global_position.y) # Height
-	
-	var h_vel = hips_body.linear_velocity
-	obs.append(h_vel.x)
-	obs.append(h_vel.y)
-	obs.append(h_vel.z)
-	
-	var h_avel = hips_body.angular_velocity
-	obs.append(h_avel.x)
-	obs.append(h_avel.y)
-	obs.append(h_avel.z)
-	
-	# 3. Body Parts (Velocity, Angular Velocity, Local Pos/Rot) - 15 parts * 13 = 195 values
-	# Skip Hips (index 0)
-	for i in range(1, body_parts.size()):
-		var part = body_parts[i]
-		
-		# Local transform relative to Hips
-		var local_trans = hips_transform.affine_inverse() * part.global_transform
-		
-		var p_quat = Quaternion(local_trans.basis).normalized()
-		obs.append(p_quat.x)
-		obs.append(p_quat.y)
-		obs.append(p_quat.z)
-		obs.append(p_quat.w)
-		
-		obs.append(local_trans.origin.x)
-		obs.append(local_trans.origin.y)
-		obs.append(local_trans.origin.z)
-		
-		var p_vel = part.linear_velocity
-		obs.append(p_vel.x)
-		obs.append(p_vel.y)
-		obs.append(p_vel.z)
-		
-		var p_avel = part.angular_velocity
-		obs.append(p_avel.x)
-		obs.append(p_avel.y)
-		obs.append(p_avel.z)
-		
-	# 4. Joint Springs Output - 15 joints * 1 = 15 values
-	for val in joint_spring_values:
-		obs.append(val / max_spring_value) # Normalized 0 to 1
-	
-	# Ensure exactly 223
-	while obs.size() < 223:
-		obs.append(0.0)
-	obs.resize(223)
 
-	return {"obs": obs}
+func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
+	if other_body.name == "Floor" or other_body is StaticBody3D:
+		var part_idx = body_parts.find(part)
+		
+		# 0: Hips, 1: Chest, 2: Spine, 3: Head
+		if part_idx >= 0 and part_idx <= 3:
+			# Only critical parts cause reset
+			reward -= 1.0
+			done = true
+
 
 func get_reward() -> float:
 	var step_reward = 0.0
@@ -598,16 +533,6 @@ func is_done() -> bool:
 	if not hips_body:
 		return false
 	
-	# The agent is 6.5 meters tall. Hips start at 3.67m.
-	# Fall threshold is heavily lowered to 1.5m to allow squatting/bending.
-	if hips_body.global_position.y < 1.5:
-		return true
-	
-	# Head starts at 6.52m.
-	var head_body = body_parts[3] if body_parts.size() > 3 else null
-	if head_body and head_body.global_position.y < 1.8:
-		return true
-	
 	if objective_node:
 		var dist = hips_body.global_position.distance_to(objective_node.global_position)
 		if dist <= objective_reach_distance:
@@ -616,20 +541,11 @@ func is_done() -> bool:
 	if current_steps > 1000:
 		return true
 	
-	return false
+	# Only return true if the collision sensor (_on_body_part_entered) marked it as done
+	return done
 
 func get_done() -> bool:
 	return done
 
 func set_done_false():
 	done = false
-
-func reset() -> void:
-	current_steps = 0
-	current_episode += 1
-	reward = 0.0
-	# We intentionally do NOT set done = false here!
-	# The SyncNode MUST read done=true via get_done() before it clears it,
-	# otherwise the Python RL script will never know the agent died.
-	
-	# 1. Restore all body parts to initial GLOBAL state
