@@ -40,6 +40,8 @@ var fbx_mapping = {
 	"HandR": "hand_R"
 }
 
+var vis_offsets := {}
+
 func _ready() -> void:
 	# Load the original FBX model for perfect visual matching
 	var fbx_scene = load("res://models/WalkerRagdoll.fbx")
@@ -48,6 +50,16 @@ func _ready() -> void:
 		add_child(visual_model)
 	
 	build_ragdoll()
+
+	# Calculate visual offsets so meshes keep their original FBX rotations
+	if visual_model:
+		for rb_name in fbx_mapping:
+			var rb = get_node_or_null(rb_name)
+			if rb and rb is RigidBody3D:
+				var fbx_node_name = fbx_mapping[rb_name]
+				var vis_node = visual_model.find_child(fbx_node_name, true, false)
+				if vis_node:
+					vis_offsets[rb_name] = rb.global_transform.affine_inverse() * vis_node.global_transform
 
 func build_ragdoll() -> void:
 	# ===== HIPS =====
@@ -75,7 +87,7 @@ func build_ragdoll() -> void:
 	add_child(shin_l)
 
 	# ===== FOOTL =====
-	foot_l = _create_body_part("FootL", Vector3(-0.400, 1.270, 0.100), 5.0, _box_shape(Vector3(0.136, 0.700, 0.398)))
+	foot_l = _create_body_part("FootL", Vector3(-0.400, 1.270, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
 	add_child(foot_l)
 
 	# ===== THIGHR =====
@@ -87,7 +99,7 @@ func build_ragdoll() -> void:
 	add_child(shin_r)
 
 	# ===== FOOTR =====
-	foot_r = _create_body_part("FootR", Vector3(0.400, 1.270, 0.100), 5.0, _box_shape(Vector3(0.136, 0.700, 0.398)))
+	foot_r = _create_body_part("FootR", Vector3(0.400, 1.270, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
 	add_child(foot_r)
 
 	# ===== ARML =====
@@ -131,42 +143,42 @@ func build_ragdoll() -> void:
 
 	var thigh_l_joint = _create_joint("Thigh_l_joint", thigh_l, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-30.0, -30.0, -20.0), Vector3(90.0, 30.0, 20.0))
+		Vector3(-30.0, -20.0, -30.0), Vector3(90.0, 20.0, 30.0))
 	add_child(thigh_l_joint)
 
 	var shin_l_joint = _create_joint("Shin_l_joint", shin_l, thigh_l,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(0.0, -5.0, -5.0), Vector3(120.0, 5.0, 5.0))
+		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
 	add_child(shin_l_joint)
 
 	var foot_l_joint = _create_joint("Foot_l_joint", foot_l, shin_l,
-		Vector3(0.000, 0.000, -0.100), Vector3(0,0,0),
+		Vector3(0.000, 0.000, 0.100), Vector3(0,0,0),
 		Vector3(-20.0, -20.0, -20.0), Vector3(20.0, 20.0, 20.0))
 	add_child(foot_l_joint)
 
 	var thigh_r_joint = _create_joint("Thigh_r_joint", thigh_r, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-30.0, -30.0, -20.0), Vector3(90.0, 30.0, 20.0))
+		Vector3(-30.0, -20.0, -30.0), Vector3(90.0, 20.0, 30.0))
 	add_child(thigh_r_joint)
 
 	var shin_r_joint = _create_joint("Shin_r_joint", shin_r, thigh_r,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(0.0, -5.0, -5.0), Vector3(120.0, 5.0, 5.0))
+		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
 	add_child(shin_r_joint)
 
 	var foot_r_joint = _create_joint("Foot_r_joint", foot_r, shin_r,
-		Vector3(0.000, 0.000, -0.100), Vector3(0,0,0),
+		Vector3(0.000, 0.000, 0.100), Vector3(0,0,0),
 		Vector3(-20.0, -20.0, -20.0), Vector3(20.0, 20.0, 20.0))
 	add_child(foot_r_joint)
 
 	var arm_l_joint = _create_joint("Arm_l_joint", arm_l, chest,
 		Vector3(0.550, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, -100.0, 0.0), Vector3(60.0, 100.0, 0.0))
+		Vector3(0.0, -120.0, -100.0), Vector3(0.0, 60.0, 100.0))
 	add_child(arm_l_joint)
 
 	var forearm_l_joint = _create_joint("Forearm_l_joint", forearm_l, arm_l,
 		Vector3(0.500, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
+		Vector3(0.0, -120.0, 0.0), Vector3(0.0, 0.0, 0.0))
 	add_child(forearm_l_joint)
 
 	var hand_l_joint = _create_joint("Hand_l_joint", hand_l, forearm_l,
@@ -176,12 +188,12 @@ func build_ragdoll() -> void:
 
 	var arm_r_joint = _create_joint("Arm_r_joint", arm_r, chest,
 		Vector3(-0.550, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, -100.0, 0.0), Vector3(60.0, 100.0, 0.0))
+		Vector3(0.0, -120.0, -100.0), Vector3(0.0, 60.0, 100.0))
 	add_child(arm_r_joint)
 
 	var forearm_r_joint = _create_joint("Forearm_r_joint", forearm_r, arm_r,
 		Vector3(-0.500, 0.000, 0.000), Vector3(0,0,0),
-		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
+		Vector3(0.0, -120.0, 0.0), Vector3(0.0, 0.0, 0.0))
 	add_child(forearm_r_joint)
 
 	var hand_r_joint = _create_joint("Hand_r_joint", hand_r, forearm_r,
@@ -199,8 +211,8 @@ func _physics_process(_delta: float) -> void:
 			if rb and rb is RigidBody3D:
 				var fbx_node_name = fbx_mapping[rb_name]
 				var vis_node = visual_model.find_child(fbx_node_name, true, false)
-				if vis_node:
-					vis_node.global_transform = rb.global_transform
+				if vis_node and vis_offsets.has(rb_name):
+					vis_node.global_transform = rb.global_transform * vis_offsets[rb_name]
 
 func _create_body_part(part_name: String, pos: Vector3, mass: float, shape: Shape3D) -> RigidBody3D:
 	var body = RigidBody3D.new()
