@@ -400,8 +400,13 @@ func _physics_process(_delta: float) -> void:
 	if current_torque_actions.size() == 0:
 		return
 		
+	# Print Hips Y position to debug if physics is falling
+	if Engine.get_physics_frames() % 60 == 0 and body_parts.size() > 0:
+		pass
+		# print("DEBUG: Hips Y Position: ", body_parts[0].global_position.y)
+		
 	# Apply forces CONTINUOUSLY every physics frame (otherwise they are only applied 1/action_repeat of the time)
-	_apply_torques(current_torque_actions)
+	_apply_torques(current_torque_actions) 
 	_update_joint_springs(current_spring_actions)
 	_apply_movement(current_forward_action, current_upward_action)
 
@@ -432,14 +437,22 @@ func _update_joint_springs(spring_actions: Array) -> void:
 		if joint and joint is Generic6DOFJoint3D:
 			var spring_val = clamp(float(spring_actions[i]) * max_spring_value, 0, max_spring_value) * spring_multiplier
 			
-			# Track the spring value for observations
+			# Track the original Unity-scale spring value for observations
 			if i < joint_spring_values.size():
 				joint_spring_values[i] = spring_val
 			
+			# Scale down for Godot's physics engine.
+			# A stiffness of 50.0 in GodotPhysics causes the solver to violently explode the joints.
+			# We must scale the Unity ML-Agents values (up to 10000) down to Godot scale (0 to 1.0).
+			var godot_stiffness = spring_val * 0.0001
+			
 			# Set angular spring stiffness on all axes
-			joint.set("angular_spring_x/stiffness", spring_val)
-			joint.set("angular_spring_y/stiffness", spring_val)
-			joint.set("angular_spring_z/stiffness", spring_val)
+			joint.set("angular_spring_x/enabled", true)
+			joint.set("angular_spring_y/enabled", true)
+			joint.set("angular_spring_z/enabled", true)
+			joint.set("angular_spring_x/stiffness", godot_stiffness)
+			joint.set("angular_spring_y/stiffness", godot_stiffness)
+			joint.set("angular_spring_z/stiffness", godot_stiffness)
 
 
 func _apply_movement(forward_action: float, upward_action: float) -> void:

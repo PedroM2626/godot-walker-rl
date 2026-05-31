@@ -51,15 +51,62 @@ func _ready() -> void:
 	
 	build_ragdoll()
 
-	# Calculate visual offsets so meshes keep their original FBX rotations
+	# Reparent visual meshes directly to their corresponding rigid bodies
+	# This perfectly preserves their imported rotations (like the 180 deg root and 90 deg limbs)
+	# and automatically moves them with the physics engine without per-frame manual syncing.
 	if visual_model:
 		for rb_name in fbx_mapping:
 			var rb = get_node_or_null(rb_name)
 			if rb and rb is RigidBody3D:
-				var fbx_node_name = fbx_mapping[rb_name]
-				var vis_node = visual_model.find_child(fbx_node_name, true, false)
+				var fbx_node_name = fbx_mapping[rb_name].to_lower()
+				
+				# Custom recursive search to find the visual node case-insensitively, ignoring suffixes
+				var vis_node = null
+				var search_stack = [visual_model]
+				while search_stack.size() > 0:
+					var curr = search_stack.pop_back()
+					if curr.name.to_lower().find(fbx_node_name) != -1:
+						vis_node = curr
+						break
+					for child in curr.get_children():
+						search_stack.append(child)
+				
 				if vis_node:
-					vis_offsets[rb_name] = rb.global_transform.affine_inverse() * vis_node.global_transform
+					# Find all MeshInstance3D nodes inside this visual node, 
+					# BUT do not traverse into child nodes that belong to OTHER body parts!
+					var meshes = []
+					var stack = [vis_node]
+					while stack.size() > 0:
+						var n = stack.pop_back()
+						if n is MeshInstance3D:
+							meshes.append(n)
+						
+						for c in n.get_children():
+							var is_other_part = false
+							for other_rb_name in fbx_mapping:
+								var other_fbx_name = fbx_mapping[other_rb_name].to_lower()
+								if other_fbx_name != fbx_node_name and c.name.to_lower().find(other_fbx_name) != -1:
+									is_other_part = true
+									break
+							
+							if not is_other_part:
+								stack.append(c)
+							
+					# Reparent the actual meshes, clear skins, and perfectly center them on the physics bodies
+					for mesh in meshes:
+						var original_local_basis = mesh.transform.basis
+						mesh.skin = null # Prevent Skeleton3D from freezing the mesh
+						mesh.skeleton = NodePath("") # Detach from skeleton completely
+						mesh.get_parent().remove_child(mesh)
+						rb.add_child(mesh)
+						
+						# Snap the mesh EXACTLY to the center of the RigidBody
+						mesh.position = Vector3.ZERO
+						# Preserve the original FBX rotation and scale so it doesn't look like a monster
+						mesh.transform.basis = original_local_basis
+		
+		# The visual_model hierarchy is now empty/useless, we can optionally hide or queue_free it
+		visual_model.hide()
 
 func build_ragdoll() -> void:
 	# ===== HIPS =====
@@ -143,27 +190,27 @@ func build_ragdoll() -> void:
 
 	var thigh_l_joint = _create_joint("Thigh_l_joint", thigh_l, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-30.0, -20.0, -30.0), Vector3(90.0, 20.0, 30.0))
+		Vector3(-90.0, -20.0, -30.0), Vector3(30.0, 20.0, 30.0))
 	add_child(thigh_l_joint)
 
 	var shin_l_joint = _create_joint("Shin_l_joint", shin_l, thigh_l,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
+		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
 	add_child(shin_l_joint)
 
 	var foot_l_joint = _create_joint("Foot_l_joint", foot_l, shin_l,
-		Vector3(0.000, 0.000, 0.100), Vector3(0,0,0),
+		Vector3(0.000, 0.000, -0.100), Vector3(0,0,0),
 		Vector3(-20.0, -20.0, -20.0), Vector3(20.0, 20.0, 20.0))
 	add_child(foot_l_joint)
 
 	var thigh_r_joint = _create_joint("Thigh_r_joint", thigh_r, hips,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-30.0, -20.0, -30.0), Vector3(90.0, 20.0, 30.0))
+		Vector3(-90.0, -20.0, -30.0), Vector3(30.0, 20.0, 30.0))
 	add_child(thigh_r_joint)
 
 	var shin_r_joint = _create_joint("Shin_r_joint", shin_r, thigh_r,
 		Vector3(0.000, 0.500, 0.000), Vector3(0,0,0),
-		Vector3(-120.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0))
+		Vector3(0.0, 0.0, 0.0), Vector3(120.0, 0.0, 0.0))
 	add_child(shin_r_joint)
 
 	var foot_r_joint = _create_joint("Foot_r_joint", foot_r, shin_r,
@@ -205,14 +252,7 @@ func build_ragdoll() -> void:
 
 
 func _physics_process(_delta: float) -> void:
-	if visual_model:
-		for rb_name in fbx_mapping:
-			var rb = get_node_or_null(rb_name)
-			if rb and rb is RigidBody3D:
-				var fbx_node_name = fbx_mapping[rb_name]
-				var vis_node = visual_model.find_child(fbx_node_name, true, false)
-				if vis_node and vis_offsets.has(rb_name):
-					vis_node.global_transform = rb.global_transform * vis_offsets[rb_name]
+	pass
 
 func _create_body_part(part_name: String, pos: Vector3, mass: float, shape: Shape3D) -> RigidBody3D:
 	var body = RigidBody3D.new()
@@ -221,25 +261,52 @@ func _create_body_part(part_name: String, pos: Vector3, mass: float, shape: Shap
 	body.mass = mass
 	body.linear_damp = 0.05
 	body.angular_damp = 0.05
-	body.continuous_cd = true
+	body.continuous_cd = false # CCD is notoriously buggy with joints in Godot and causes physics explosions!
 	body.can_sleep = false
+	
+	# Prevent self-collisions by isolating the agent on layer 2, colliding only with floor (layer 1)
+	body.collision_layer = 2
+	body.collision_mask = 1
 	
 	var col = CollisionShape3D.new()
 	col.shape = shape
-	col.name = part_name + "Col"
 	
-	if shape is CapsuleShape3D and (part_name == "Hips" or part_name == "Chest" or "Arm" in part_name):
-		col.rotation_degrees.z = 90
+	# Add a RED debug mesh to visually see the exact position of the physics body
+	var debug_mesh = MeshInstance3D.new()
+	var mat = StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.0, 0.0, 0.7) # Translucent Red
+	mat.flags_transparent = true
+	
+	if shape is CapsuleShape3D:
+		var cm = CapsuleMesh.new()
+		cm.radius = shape.radius
+		cm.height = shape.height
+		debug_mesh.mesh = cm
 		
+		var lower_name = part_name.to_lower()
+		if lower_name == "hips" or lower_name == "chest" or "arm" in lower_name:
+			col.rotation_degrees.z = 90
+			debug_mesh.rotation_degrees.z = 90
+	elif shape is BoxShape3D:
+		var bm = BoxMesh.new()
+		bm.size = shape.size
+		debug_mesh.mesh = bm
+	elif shape is SphereShape3D:
+		var sm = SphereMesh.new()
+		sm.radius = shape.radius
+		debug_mesh.mesh = sm
+		
+	debug_mesh.material_override = mat
 	body.add_child(col)
+	body.add_child(debug_mesh)
 	return body
 
 func _create_joint(joint_name: String, body_a: RigidBody3D, body_b: RigidBody3D, anchor_a: Vector3, _anchor_b: Vector3, angular_lower: Vector3, angular_upper: Vector3) -> Generic6DOFJoint3D:
 	var joint = Generic6DOFJoint3D.new()
 	joint.name = joint_name
 	joint.position = body_a.position + anchor_a
-	joint.node_a = NodePath("../" + body_a.name)
-	joint.node_b = NodePath("../" + body_b.name)
+	joint.node_a = body_a.get_path()
+	joint.node_b = body_b.get_path()
 	
 	joint.set("linear_limit_x/enabled", true)
 	joint.set("linear_limit_x/upper_distance", 0.0)
@@ -252,24 +319,24 @@ func _create_joint(joint_name: String, body_a: RigidBody3D, body_b: RigidBody3D,
 	joint.set("linear_limit_z/lower_distance", 0.0)
 	
 	joint.set("angular_limit_x/enabled", true)
-	joint.set("angular_limit_x/lower_angle", deg_to_rad(angular_lower.x))
-	joint.set("angular_limit_x/upper_angle", deg_to_rad(angular_upper.x))
+	joint.set("angular_limit_x/lower_angle", deg_to_rad(angular_lower.x if angular_lower.x != 0.0 else -0.01))
+	joint.set("angular_limit_x/upper_angle", deg_to_rad(angular_upper.x if angular_upper.x != 0.0 else 0.01))
 	joint.set("angular_limit_y/enabled", true)
-	joint.set("angular_limit_y/lower_angle", deg_to_rad(angular_lower.y))
-	joint.set("angular_limit_y/upper_angle", deg_to_rad(angular_upper.y))
+	joint.set("angular_limit_y/lower_angle", deg_to_rad(angular_lower.y if angular_lower.y != 0.0 else -0.01))
+	joint.set("angular_limit_y/upper_angle", deg_to_rad(angular_upper.y if angular_upper.y != 0.0 else 0.01))
 	joint.set("angular_limit_z/enabled", true)
-	joint.set("angular_limit_z/lower_angle", deg_to_rad(angular_lower.z))
-	joint.set("angular_limit_z/upper_angle", deg_to_rad(angular_upper.z))
+	joint.set("angular_limit_z/lower_angle", deg_to_rad(angular_lower.z if angular_lower.z != 0.0 else -0.01))
+	joint.set("angular_limit_z/upper_angle", deg_to_rad(angular_upper.z if angular_upper.z != 0.0 else 0.01))
 	
 	joint.set("angular_spring_x/enabled", true)
 	joint.set("angular_spring_x/stiffness", 1.0)
-	joint.set("angular_spring_x/damping", 100.0)
+	joint.set("angular_spring_x/damping", 0.1)
 	joint.set("angular_spring_y/enabled", true)
 	joint.set("angular_spring_y/stiffness", 1.0)
-	joint.set("angular_spring_y/damping", 100.0)
+	joint.set("angular_spring_y/damping", 0.1)
 	joint.set("angular_spring_z/enabled", true)
 	joint.set("angular_spring_z/stiffness", 1.0)
-	joint.set("angular_spring_z/damping", 100.0)
+	joint.set("angular_spring_z/damping", 0.1)
 	return joint
 
 func _capsule_shape(radius: float, height: float, _horizontal: bool = false) -> CapsuleShape3D:
