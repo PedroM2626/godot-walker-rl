@@ -39,4 +39,4 @@ mesh = SubResource("CylinderMesh_obj")
 [node name="WalkerAgent" type="Node3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18130481, 0)
 script = ExtResource("3_agent")
-control_mode = 3
+control_mode = 2

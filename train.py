@@ -111,10 +111,14 @@ def train():
         # 5. Train with MLflow callback and Checkpoint callback
         mlflow_callback = MLflowLoggingCallback()
         
-        # Save a checkpoint every 500,000 steps
+        # Save a checkpoint every 500,000 global steps.
+        # SB3 counts save_freq per environment. With 32 envs, we must divide.
+        num_envs = env.num_envs if hasattr(env, 'num_envs') else 1
+        checkpoint_freq = max(500_000 // num_envs, 1)
+        
         from stable_baselines3.common.callbacks import CheckpointCallback, CallbackList
         checkpoint_callback = CheckpointCallback(
-            save_freq=500_000,
+            save_freq=checkpoint_freq,
             save_path="./checkpoints/",
             name_prefix="walker_model",
             save_replay_buffer=False,
@@ -123,17 +127,23 @@ def train():
         
         callback_list = CallbackList([mlflow_callback, checkpoint_callback])
         
-        print("Training started...")
-        model.learn(
-            total_timesteps=hyperparams["total_timesteps"], 
-            callback=callback_list, 
-            reset_num_timesteps=not bool(args.resume)
-        )
-        
-        # 6. Save Final Model and Artifacts
+        print(f"Training started... Checkpoint frequency set to {checkpoint_freq} calls (approx 500k global steps)")
         model_path = "godot_walker_ppo.zip"
-        model.save(model_path)
-        mlflow.log_artifact(model_path)
+        
+        try:
+            model.learn(
+                total_timesteps=hyperparams["total_timesteps"], 
+                callback=callback_list, 
+                reset_num_timesteps=not bool(args.resume)
+            )
+        except KeyboardInterrupt:
+            print("\n[!] Training interrupted by user (Ctrl+C). Saving model safely...")
+        finally:
+            # 6. Save Final Model and Artifacts
+            print("Saving model and exporting artifacts...")
+            model.save(model_path)
+            mlflow.log_artifact(model_path)
+            print("Model saved successfully!")
         
         # 7. Convert and Export ONNX (for Godot ONNX Inference)
         # Using godot_rl export tools or SB3 onnx exporter

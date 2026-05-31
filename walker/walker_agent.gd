@@ -398,6 +398,13 @@ func _physics_process(_delta: float) -> void:
 	if current_torque_actions.size() == 0:
 		return
 		
+	# Self-reset logic for Godot RL Agents
+	# If the agent fell or reached the goal, mark as done and respawn immediately.
+	if is_done():
+		done = true # SyncNode will read this and then clear it
+		reset()
+		return
+		
 	# Apply forces CONTINUOUSLY every physics frame (otherwise they are only applied 1/action_repeat of the time)
 	_apply_torques(current_torque_actions) 
 	_update_joint_springs(current_spring_actions)
