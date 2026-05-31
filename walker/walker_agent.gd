@@ -173,12 +173,10 @@ func reset() -> void:
 	
 	# 4. Objective Reset
 	if objective_node and initial_transforms.size() > 0:
-		var random_angle = randf_range(0, 2 * PI)
-		var random_dist = randf_range(8.0, 15.0)
-		var offset = Vector3(cos(random_angle) * random_dist, 0, sin(random_angle) * random_dist)
-		
-		# Position objective relative to the STARTING global position of the hips
-		objective_node.global_position = initial_transforms[0].origin + offset
+		# Unity uses a fixed objective position: (0, 0.5, 20) relative to start
+		# We will place it 20 units forward (-Z axis) from the starting position
+		var forward_dir = -ragdoll_root.global_basis.z.normalized()
+		objective_node.global_position = initial_transforms[0].origin + forward_dir * objective_distance
 		objective_node.global_position.y = 0.5 
 		
 		previous_distance_to_objective = initial_transforms[0].origin.distance_to(objective_node.global_position)
@@ -400,11 +398,6 @@ func _physics_process(_delta: float) -> void:
 	if current_torque_actions.size() == 0:
 		return
 		
-	# Print Hips Y position to debug if physics is falling
-	if Engine.get_physics_frames() % 60 == 0 and body_parts.size() > 0:
-		pass
-		# print("DEBUG: Hips Y Position: ", body_parts[0].global_position.y)
-		
 	# Apply forces CONTINUOUSLY every physics frame (otherwise they are only applied 1/action_repeat of the time)
 	_apply_torques(current_torque_actions) 
 	_update_joint_springs(current_spring_actions)
@@ -486,7 +479,7 @@ func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
 		if part_idx >= 0 and part_idx <= 3:
 			# Only critical parts cause reset
 			reward -= 1.0
-			reset()
+			done = true
 
 
 # ============================================================
@@ -516,11 +509,9 @@ func get_reward() -> float:
 			done = true
 	
 	# Forward velocity reward
-	# Unity reward: -(velocity.z) * 0.1
-	# Godot's Z is Unity's -Z, so Unity's velocity.z is Godot's -velocity.z
-	# So Godot reward should be: -(-velocity.z) * 0.1 = velocity.z * 0.1
 	var velocity = hips_body.linear_velocity
-	var forward_velocity = velocity.z 
+	var forward_dir = -ragdoll_root.global_basis.z.normalized()
+	var forward_velocity = velocity.dot(forward_dir)
 	step_reward += forward_velocity * 0.1
 	
 	# Stationary penalty
@@ -565,11 +556,11 @@ func is_done() -> bool:
 	if not hips_body:
 		return false
 	
-	if hips_body.global_position.y < 0.6:
+	if hips_body.global_position.y < 2.5:
 		return true
 	
 	var head_body = body_parts[3] if body_parts.size() > 3 else null
-	if head_body and head_body.global_position.y < 1.1:
+	if head_body and head_body.global_position.y < 4.5:
 		return true
 	
 	if objective_node:
@@ -580,7 +571,7 @@ func is_done() -> bool:
 	if current_steps > 1000:
 		return true
 	
-	return false
+	return done
 
 
 func get_done() -> bool:

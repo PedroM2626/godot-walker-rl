@@ -271,34 +271,11 @@ func _create_body_part(part_name: String, pos: Vector3, mass: float, shape: Shap
 	var col = CollisionShape3D.new()
 	col.shape = shape
 	
-	# Add a RED debug mesh to visually see the exact position of the physics body
-	var debug_mesh = MeshInstance3D.new()
-	var mat = StandardMaterial3D.new()
-	mat.albedo_color = Color(1.0, 0.0, 0.0, 0.7) # Translucent Red
-	mat.flags_transparent = true
-	
-	if shape is CapsuleShape3D:
-		var cm = CapsuleMesh.new()
-		cm.radius = shape.radius
-		cm.height = shape.height
-		debug_mesh.mesh = cm
+	var lower_name = part_name.to_lower()
+	if shape is CapsuleShape3D and (lower_name == "hips" or lower_name == "chest" or "arm" in lower_name):
+		col.rotation_degrees.z = 90
 		
-		var lower_name = part_name.to_lower()
-		if lower_name == "hips" or lower_name == "chest" or "arm" in lower_name:
-			col.rotation_degrees.z = 90
-			debug_mesh.rotation_degrees.z = 90
-	elif shape is BoxShape3D:
-		var bm = BoxMesh.new()
-		bm.size = shape.size
-		debug_mesh.mesh = bm
-	elif shape is SphereShape3D:
-		var sm = SphereMesh.new()
-		sm.radius = shape.radius
-		debug_mesh.mesh = sm
-		
-	debug_mesh.material_override = mat
 	body.add_child(col)
-	body.add_child(debug_mesh)
 	return body
 
 func _create_joint(joint_name: String, body_a: RigidBody3D, body_b: RigidBody3D, anchor_a: Vector3, _anchor_b: Vector3, angular_lower: Vector3, angular_upper: Vector3) -> Generic6DOFJoint3D:
