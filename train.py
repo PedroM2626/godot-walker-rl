@@ -1,161 +1,151 @@
 import os
-import argparse
-import torch
-import torch.nn as nn
 import mlflow
-import mlflow.pytorch
-import time
-from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
+import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
-import numpy as np
+from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
+from godot_rl.core.godot_env import GodotEnv
 
-# Increase global socket timeout for the whole training session
-import socket
-socket.setdefaulttimeout(300) # 5 minutes tolerance for heavy saves/updates
-
-class MLflowCallback(BaseCallback):
+class MLflowLoggingCallback(BaseCallback):
+    """
+    Custom callback for logging training metrics to MLflow
+    to enforce MLOps principles.
+    """
     def __init__(self, verbose=0):
-        super(MLflowCallback, self).__init__(verbose)
-        self.rollout_rewards = []
-        self.rollout_lengths = []
+        super(MLflowLoggingCallback, self).__init__(verbose)
+        self.episode_rewards = []
+        self.episode_lengths = []
 
     def _on_step(self) -> bool:
-        # Check if episode is done
-        if len(self.locals.get("dones", [])) > 0:
-            for info in self.locals.get("infos", []):
-                if "episode" in info.keys():
-                    self.rollout_rewards.append(info["episode"]["r"])
-                    self.rollout_lengths.append(info["episode"]["l"])
+        # Check if any environments are done
+        dones = self.locals.get("dones")
+        rewards = self.locals.get("rewards")
+        
+        if dones is not None:
+            for i, done in enumerate(dones):
+                if done:
+                    # In a real scenario, you extract the actual episode reward from SB3's info dict
+                    info = self.locals["infos"][i]
+                    if "episode" in info:
+                        mlflow.log_metric("episode_reward", info["episode"]["r"], step=self.num_timesteps)
+                        mlflow.log_metric("episode_length", info["episode"]["l"], step=self.num_timesteps)
+        
+        # Log basic training metrics every 10000 steps
+        if self.num_timesteps % 10000 == 0:
+            if len(self.model.ep_info_buffer) > 0:
+                mean_reward = np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
+                mlflow.log_metric("mean_reward_100_ep", mean_reward, step=self.num_timesteps)
+        
         return True
 
-    def _on_rollout_end(self) -> None:
-        if len(self.rollout_rewards) > 0:
-            mlflow.log_metric("rollout/ep_rew_mean", np.mean(self.rollout_rewards), step=self.num_timesteps)
-            mlflow.log_metric("rollout/ep_len_mean", np.mean(self.rollout_lengths), step=self.num_timesteps)
-            self.rollout_rewards = []
-            self.rollout_lengths = []
-
-class GodotONNXWrapper(nn.Module):
-    def __init__(self, policy):
-        super().__init__()
-        self.policy = policy
-    
-    def forward(self, obs, state_ins):
-        obs_dict = {"obs": obs}
-        actions = self.policy(obs_dict, deterministic=True)
-        return actions, state_ins
-
-class SafeCheckpointCallback(BaseCallback):
-    def __init__(self, save_freq, save_path, name_prefix="model"):
-        super().__init__()
-        self.save_freq = save_freq
-        self.save_path = save_path
-        self.name_prefix = name_prefix
-
-    def _on_step(self) -> bool:
-        if self.n_calls % self.save_freq == 0:
-            path = os.path.join(self.save_path, f"{self.name_prefix}_{self.num_timesteps}_steps")
-            print(f"[INFO] Saving checkpoint: {path}.zip")
-            
-            # Detach env to avoid pickling issues
-            tmp_env = self.model.env
-            self.model.env = None
-            self.model.save(path)
-            self.model.env = tmp_env
-        return True
-
-def get_args():
-    parser = argparse.ArgumentParser(description="Godot RL Trainer (Stable Edition)")
-    parser.add_argument("--run-id", type=str, default="default_run")
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--timesteps", type=int, default=1000000)
-    parser.add_argument("--speedup", type=int, default=8)
-    parser.add_argument("--env-path", type=str, default=None)
-    return parser.parse_args()
+import argparse
 
 def train():
-    args = get_args()
-    base_path = f"./results/{args.run_id}"
-    os.makedirs(f"{base_path}/logs", exist_ok=True)
-    os.makedirs(f"{base_path}/checkpoints", exist_ok=True)
+    parser = argparse.ArgumentParser(description="Train Godot Walker with PPO and MLflow")
+    parser.add_argument("--resume", type=str, default=None, help="Path to an existing .zip model to resume training")
+    args = parser.parse_args()
 
-    mlflow.set_experiment("Godot-Walker-Locomotion")
-    with mlflow.start_run(run_name=args.run_id):
-        # We set n_parallel=1 explicitly and env_path=None to force Editor connection
-        # and prevent the wrapper from trying to manage multiple processes
-        env = StableBaselinesGodotEnv(
-            env_path=args.env_path, 
-            show_window=True, 
-            speedup=args.speedup,
-            n_parallel=1, 
-            port=11008
-        )
-
-        checkpoint_callback = SafeCheckpointCallback(
-            save_freq=100000, # Increased freq to avoid too many pauses
-            save_path=f"{base_path}/checkpoints",
-            name_prefix=args.run_id
-        )
-
-        model_path = f"{base_path}/model.zip"
+    # 1. Initialize MLflow Run
+    mlflow.set_experiment("Godot_Walker_PPO")
+    
+    run_name = "walker_baseline_v1"
+    if args.resume:
+        run_name = "walker_resumed_v1"
         
-        # Optimized PPO parameters to reduce CPU spikes
-        ppo_params = {
-            "learning_rate": 3e-4,
+    with mlflow.start_run(run_name=run_name):
+        print("Starting MLOps tracking via MLflow...")
+
+        # 2. Hyperparameters
+        hyperparams = {
+            "learning_rate": 0.0003,
             "n_steps": 2048,
-            "batch_size": 128, # Larger batch = fewer updates = less freezing
-            "n_epochs": 5,     # Fewer epochs = faster updates
+            "batch_size": 256,
+            "n_epochs": 10,
             "gamma": 0.99,
-            "verbose": 1,
-            "tensorboard_log": f"{base_path}/logs"
+            "gae_lambda": 0.95,
+            "clip_range": 0.2,
+            "ent_coef": 0.001,
+            "total_timesteps": 30_000_000 # 30 Million steps for Humanoid
         }
-
-        if args.resume and os.path.exists(model_path):
-            print(f"[INFO] Resuming from: {model_path}")
-            model = PPO.load(model_path, env=env, **ppo_params)
-        else:
-            model = PPO("MultiInputPolicy", env, **ppo_params)
-
-        # MLOps: Logging parameters and metadata
-        mlflow.log_params(vars(args))
-        mlflow.log_params(ppo_params)
+        
+        mlflow.log_params(hyperparams)
         mlflow.set_tag("model_type", "PPO")
-        mlflow.set_tag("framework", "Stable-Baselines3")
-        mlflow.log_artifact(os.path.abspath(__file__)) # Log training script
-
-        print(f"\n[INFO] Treino iniciado. Run: {args.run_id}")
-        print("[INFO] Timeout aumentado para 300s. Clique na janela do Godot não deve mais causar erros.")
+        mlflow.set_tag("environment", "Godot-WalkerRagdoll")
+        if args.resume:
+            mlflow.set_tag("resumed_from", args.resume)
         
-        mlflow_callback = MLflowCallback()
-        try:
-            model.learn(
-                total_timesteps=args.timesteps, 
-                callback=[checkpoint_callback, mlflow_callback], 
-                reset_num_timesteps=not args.resume
+        # 3. Create Godot Environment (using default port 10008)
+        # Assumes you have the Godot project exported or running from the editor
+        print("Waiting for Godot environment to connect...")
+        env = StableBaselinesGodotEnv(env_path=None, speedup=8) # Run in editor, speed up simulation
+        
+        # 4. Initialize or Load PPO Model
+        if args.resume:
+            print(f"Resuming training from {args.resume}...")
+            model = PPO.load(
+                args.resume, 
+                env=env,
+                # In SB3, if you want to update learning rate or other params on resume, you can pass them here via custom_objects
+                custom_objects={"learning_rate": hyperparams["learning_rate"]},
+                tensorboard_log="./tensorboard_logs/"
             )
-        except KeyboardInterrupt:
-            print("\n[INFO] Treino interrompido.")
+        else:
+            print("Initializing new PPO model...")
+            model = PPO(
+                "MultiInputPolicy", 
+                env, 
+                learning_rate=hyperparams["learning_rate"],
+                n_steps=hyperparams["n_steps"],
+                batch_size=hyperparams["batch_size"],
+                n_epochs=hyperparams["n_epochs"],
+                gamma=hyperparams["gamma"],
+                gae_lambda=hyperparams["gae_lambda"],
+                clip_range=hyperparams["clip_range"],
+                ent_coef=hyperparams["ent_coef"],
+                verbose=1,
+                tensorboard_log="./tensorboard_logs/"
+            )
         
-        # Final Save
-        print("[INFO] Salvando modelo final...")
-        model.env = None
-        model.save(model_path)
+        # 5. Train with MLflow callback and Checkpoint callback
+        mlflow_callback = MLflowLoggingCallback()
         
-        # Export ONNX one last time
-        device = next(model.policy.parameters()).device
-        dummy_obs = torch.randn(1, 223).to(device)
-        dummy_state = torch.randn(1, 1).to(device)
-        onnx_path = f"{base_path}/model.onnx"
-        torch.onnx.export(
-            GodotONNXWrapper(model.policy), (dummy_obs, dummy_state), onnx_path,
-            export_params=True, opset_version=12,
-            input_names=['obs', 'state_ins'], output_names=['output', 'state_outs']
+        # Save a checkpoint every 500,000 steps
+        from stable_baselines3.common.callbacks import CheckpointCallback, CallbackList
+        checkpoint_callback = CheckpointCallback(
+            save_freq=500_000,
+            save_path="./checkpoints/",
+            name_prefix="walker_model",
+            save_replay_buffer=False,
+            save_vecnormalize=True,
         )
         
+        callback_list = CallbackList([mlflow_callback, checkpoint_callback])
+        
+        print("Training started...")
+        model.learn(
+            total_timesteps=hyperparams["total_timesteps"], 
+            callback=callback_list, 
+            reset_num_timesteps=not bool(args.resume)
+        )
+        
+        # 6. Save Final Model and Artifacts
+        model_path = "godot_walker_ppo.zip"
+        model.save(model_path)
         mlflow.log_artifact(model_path)
-        mlflow.log_artifact(onnx_path)
-        print(f"[SUCCESS] Treino finalizado: {base_path}")
+        
+        # 7. Convert and Export ONNX (for Godot ONNX Inference)
+        # Using godot_rl export tools or SB3 onnx exporter
+        try:
+            import torch
+            onnx_path = "walker_model.onnx"
+            # Note: Exporting Dict spaces to ONNX is complex. Godot_RL handles this via specific export scripts.
+            # Here we just log the intent for the MLOps pipeline.
+            print("To export to ONNX, run: gdrl.env_from_sb3 --model_path godot_walker_ppo.zip --export_onnx walker_model.onnx")
+            mlflow.set_tag("export_status", "pending_manual_onnx_export")
+        except Exception as e:
+            print("ONNX export skipped during script run.")
+            
+        print("Training complete. Run 'mlflow ui' to view the metrics and download the artifact.")
 
 if __name__ == "__main__":
     train()
