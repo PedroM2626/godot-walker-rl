@@ -393,15 +393,19 @@ func set_action(action) -> void:
 		for i in range(current_spring_actions.size()):
 			if abs(float(current_spring_actions[i])) < 0.02:
 				current_spring_actions[i] = 0.25
-
 func _physics_process(_delta: float) -> void:
 	if current_torque_actions.size() == 0:
 		return
 		
+	# Handle Python's explicit reset request (start of episode)
+	if needs_reset:
+		reset()
+		needs_reset = false
+		return
+		
 	# Self-reset logic for Godot RL Agents
-	# If the agent fell or reached the goal, mark as done and respawn immediately.
 	if is_done():
-		done = true # SyncNode will read this and then clear it
+		done = true # SyncNode will read this and then clear it via get_done()
 		reset()
 		return
 		
@@ -442,66 +446,113 @@ func _update_joint_springs(spring_actions: Array) -> void:
 				joint_spring_values[i] = spring_val
 			
 			# Scale down for Godot's physics engine.
-			# A stiffness of 50.0 in GodotPhysics causes the solver to violently explode the joints.
-			# We must scale the Unity ML-Agents values (up to 10000) down to Godot scale (0 to 1.0).
 			var godot_stiffness = spring_val * 0.0001
 			
-			# Set angular spring stiffness on all axes
-			joint.set("angular_spring_x/enabled", true)
-			joint.set("angular_spring_y/enabled", true)
-			joint.set("angular_spring_z/enabled", true)
-			joint.set("angular_spring_x/stiffness", godot_stiffness)
-			joint.set("angular_spring_y/stiffness", godot_stiffness)
-			joint.set("angular_spring_z/stiffness", godot_stiffness)
+			joint.set_param_x(Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_STIFFNESS, godot_stiffness)
+			joint.set_param_y(Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_STIFFNESS, godot_stiffness)
+			joint.set_param_z(Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_STIFFNESS, godot_stiffness)
 
 
 func _apply_movement(forward_action: float, upward_action: float) -> void:
+	# Add slight extra force matching Unity's heuristic (or just rely on torque/springs)
+	# This represents the internal strength/momentum of the Walker trying to stand/walk.
+	var root_body = body_parts[0] if body_parts.size() > 0 else null
+	if root_body:
+		var forward_force = -ragdoll_root.global_basis.z.normalized() * forward_action * 10.0
+		var upward_force = Vector3.UP * upward_action * 10.0
+		root_body.apply_central_force(forward_force + upward_force)
+
+func get_obs() -> Dictionary:
+	var obs = []
+	
+	if body_parts.size() == 0 or not objective_node:
+		# Return zeroed observation if not initialized
+		var zeroed = []
+		zeroed.resize(223)
+		zeroed.fill(0.0)
+		return {"obs": zeroed}
+	
 	var hips_body = body_parts[0]
-	if not hips_body:
-		return
+	var hips_transform = hips_body.global_transform
 	
-	# 1. Forward force (matches Unity's Acceleration mode)
-	var forward_dir = -ragdoll_root.global_basis.z # Godot forward is -Z
-	var forward_force_val = clamp(forward_action, -1.0, 1.0) * 10.0
-	hips_body.apply_central_force(forward_dir * forward_force_val * hips_body.mass)
+	# 1. Target Position (Relative to Hips) - 3 values
+	var target_local = hips_transform.affine_inverse() * objective_node.global_position
+	obs.append(target_local.x)
+	obs.append(target_local.y)
+	obs.append(target_local.z)
 	
-	# 2. Upward force (dynamic multiplier based on height)
-	var hips_y = hips_body.global_position.y
-	var y_threshold: float = 3.0
-	var upward_multiplier: float = 10.0 # Default
+	# 2. Hips Data (Height, Velocity, Angular Velocity, Rotation) - 13 values
+	# Note: In Unity, local rotation is relative to the root. We'll use basis vectors or Quaternions.
+	var hips_quat = Quaternion(hips_transform.basis).normalized()
+	obs.append(hips_quat.x)
+	obs.append(hips_quat.y)
+	obs.append(hips_quat.z)
+	obs.append(hips_quat.w)
 	
-	if hips_y < y_threshold:
-		# Lerp between 30 and 100 based on how low the hips are
-		upward_multiplier = lerp(30.0, 100.0, (y_threshold - hips_y) / y_threshold)
+	obs.append(hips_body.global_position.y) # Height
 	
-	var upward_force = Vector3.UP * clamp(upward_action, 0.0, 1.0) * upward_multiplier
-	hips_body.apply_central_force(upward_force * hips_body.mass)
-
-
-func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
-	if other_body.name == "Floor" or other_body is StaticBody3D:
-		var part_idx = body_parts.find(part)
+	var h_vel = hips_body.linear_velocity
+	obs.append(h_vel.x)
+	obs.append(h_vel.y)
+	obs.append(h_vel.z)
+	
+	var h_avel = hips_body.angular_velocity
+	obs.append(h_avel.x)
+	obs.append(h_avel.y)
+	obs.append(h_avel.z)
+	
+	# 3. Body Parts (Velocity, Angular Velocity, Local Pos/Rot) - 15 parts * 13 = 195 values
+	# Skip Hips (index 0)
+	for i in range(1, body_parts.size()):
+		var part = body_parts[i]
 		
-		# 0: Hips, 1: Chest, 2: Spine, 3: Head
-		if part_idx >= 0 and part_idx <= 3:
-			# Only critical parts cause reset
-			reward -= 1.0
-			done = true
+		# Local transform relative to Hips
+		var local_trans = hips_transform.affine_inverse() * part.global_transform
+		
+		var p_quat = Quaternion(local_trans.basis).normalized()
+		obs.append(p_quat.x)
+		obs.append(p_quat.y)
+		obs.append(p_quat.z)
+		obs.append(p_quat.w)
+		
+		obs.append(local_trans.origin.x)
+		obs.append(local_trans.origin.y)
+		obs.append(local_trans.origin.z)
+		
+		var p_vel = part.linear_velocity
+		obs.append(p_vel.x)
+		obs.append(p_vel.y)
+		obs.append(p_vel.z)
+		
+		var p_avel = part.angular_velocity
+		obs.append(p_avel.x)
+		obs.append(p_avel.y)
+		obs.append(p_avel.z)
+		
+	# 4. Joint Springs Output - 15 joints * 1 = 15 values
+	for val in joint_spring_values:
+		obs.append(val / max_spring_value) # Normalized 0 to 1
+	
+	# Ensure exactly 223
+	while obs.size() < 223:
+		obs.append(0.0)
+	obs.resize(223)
 
-
-# ============================================================
-# Reward
-# ============================================================
+	return {"obs": obs}
 
 func get_reward() -> float:
-	var step_reward = -time_penalty_per_step
+	var step_reward = 0.0
+	current_steps += 1
 	
+	if body_parts.size() < 4:
+		return step_reward
+		
 	var hips_body = body_parts[0]
-	if not hips_body:
-		current_steps += 1
-		last_reward_val = step_reward
-		total_reward += step_reward
-		reward += step_reward
+	var head_body = body_parts[3]
+	var foot_l = body_parts[6] if body_parts.size() > 6 else null
+	var foot_r = body_parts[9] if body_parts.size() > 9 else null
+	
+	if not hips_body or not head_body:
 		return step_reward
 	
 	# Distance progress reward
@@ -513,47 +564,31 @@ func get_reward() -> float:
 		
 		if current_distance <= objective_reach_distance:
 			step_reward += objective_reward_val
-			done = true
+			# Goal reached!
 	
 	# Forward velocity reward
 	var velocity = hips_body.linear_velocity
 	var forward_dir = -ragdoll_root.global_basis.z.normalized()
 	var forward_velocity = velocity.dot(forward_dir)
-	step_reward += forward_velocity * 0.1
+	step_reward += clamp(forward_velocity * 0.1, 0.0, 1.0)
 	
-	# Stationary penalty
+	# Stand penalty if not moving
 	if velocity.length() < 0.1:
 		step_reward -= 0.01
-	
-	# Fall penalty (hips too low)
-	if hips_body.global_position.y < 2.5:
-		step_reward -= 1.0
-		done = true
-	
-	# Head too low penalty
-	var head_body = body_parts[3] if body_parts.size() > 3 else null
-	if head_body and head_body.global_position.y < 4.5:
-		step_reward -= 1.0
-		done = true
-	
-	# Stepping reward (alternating feet)
-	var foot_l = body_parts[6] if body_parts.size() > 6 else null
-	var foot_r = body_parts[9] if body_parts.size() > 9 else null
+		
+	# Foot stepping reward (encourages walking)
 	if foot_l and foot_r:
-		var foot_l_height = foot_l.global_position.y
-		var foot_r_height = foot_r.global_position.y
-		if foot_l_height > 0.7 and foot_r_height < 0.7:
+		if foot_l.global_position.y > 0.7 and foot_r.global_position.y < 0.5:
 			step_reward += 0.01
-		elif foot_r_height > 0.7 and foot_l_height < 0.7:
+		elif foot_r.global_position.y > 0.7 and foot_l.global_position.y < 0.5:
 			step_reward += 0.01
-	
-	current_steps += 1
-	total_steps += 1
-	last_reward_val = step_reward
-	total_reward += step_reward
+			
+	# Penalty for falling
+	if is_done():
+		step_reward -= 1.0
+		
 	reward += step_reward
 	return step_reward
-
 
 func is_done() -> bool:
 	if not body_parts or body_parts.size() == 0:
@@ -563,11 +598,14 @@ func is_done() -> bool:
 	if not hips_body:
 		return false
 	
-	if hips_body.global_position.y < 2.5:
+	# The agent is 6.5 meters tall. Hips start at 3.67m.
+	# Fall threshold is heavily lowered to 1.5m to allow squatting/bending.
+	if hips_body.global_position.y < 1.5:
 		return true
 	
+	# Head starts at 6.52m.
 	var head_body = body_parts[3] if body_parts.size() > 3 else null
-	if head_body and head_body.global_position.y < 4.5:
+	if head_body and head_body.global_position.y < 1.8:
 		return true
 	
 	if objective_node:
@@ -578,10 +616,20 @@ func is_done() -> bool:
 	if current_steps > 1000:
 		return true
 	
-	return done
-
+	return false
 
 func get_done() -> bool:
-	if is_done():
-		done = true
 	return done
+
+func set_done_false():
+	done = false
+
+func reset() -> void:
+	current_steps = 0
+	current_episode += 1
+	reward = 0.0
+	# We intentionally do NOT set done = false here!
+	# The SyncNode MUST read done=true via get_done() before it clears it,
+	# otherwise the Python RL script will never know the agent died.
+	
+	# 1. Restore all body parts to initial GLOBAL state
