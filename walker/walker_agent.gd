@@ -174,10 +174,15 @@ func reset() -> void:
 	
 	# 4. Objective Reset
 	if objective_node and initial_transforms.size() > 0:
-		# Unity uses a fixed objective position: (0, 0.5, 20) relative to start
-		# We will place it 20 units forward (-Z axis) from the starting position
+		# Randomize target position relative to the agent's start position (like Unity ML-Agents)
+		# We'll spawn it between 10 and 20 units away, at a random angle (mostly forward, between -60 and +60 degrees)
+		var distance = randf_range(10.0, 20.0)
+		var angle = randf_range(-PI/3.0, PI/3.0) # -60 to 60 degrees
+		
 		var forward_dir = -ragdoll_root.global_basis.z.normalized()
-		objective_node.global_position = initial_transforms[0].origin + forward_dir * objective_distance
+		var rotated_dir = forward_dir.rotated(Vector3.UP, angle)
+		
+		objective_node.global_position = initial_transforms[0].origin + rotated_dir * distance
 		objective_node.global_position.y = 0.5 
 		
 		previous_distance_to_objective = initial_transforms[0].origin.distance_to(objective_node.global_position)
@@ -523,6 +528,9 @@ func get_reward() -> float:
 		step_reward -= 1.0
 		
 	reward += step_reward
+	total_steps += 1
+	total_reward += step_reward
+	last_reward_val = step_reward
 	return step_reward
 
 func is_done() -> bool:
