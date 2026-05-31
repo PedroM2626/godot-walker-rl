@@ -4,9 +4,10 @@ const WalkerEnvScene = preload("res://walker/walker_env.tscn")
 const SyncScript = preload("res://addons/godot_rl_agents/sync.gd")
 
 @export var time_scale := 1.0
-@export var num_envs := 1
+@export var num_envs := 32
 @export var env_spacing := 30.0
 @export var onnx_model_path: String = "res://models/walker-agent-godot.onnx"
+@export var is_training: bool = true
 
 var sync_node: Node
 
@@ -31,7 +32,14 @@ func _ready() -> void:
 	# Add Sync node for RL communication
 	sync_node = SyncScript.new()
 	sync_node.process_mode = Node.PROCESS_MODE_ALWAYS
-	sync_node.control_mode = SyncScript.ControlModes.ONNX_INFERENCE
+	
+	if is_training:
+		sync_node.control_mode = SyncScript.ControlModes.TRAINING
+		print("Walker: SyncNode set to TRAINING mode. Waiting for Python connection...")
+	else:
+		sync_node.control_mode = SyncScript.ControlModes.ONNX_INFERENCE
+		print("Walker: SyncNode set to ONNX INFERENCE mode.")
+		
 	sync_node.onnx_model_path = onnx_path
 	sync_node.action_repeat = 5
 	add_child(sync_node)

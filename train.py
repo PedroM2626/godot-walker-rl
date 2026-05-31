@@ -43,17 +43,19 @@ import argparse
 def train():
     parser = argparse.ArgumentParser(description="Train Godot Walker with PPO and MLflow")
     parser.add_argument("--resume", type=str, default=None, help="Path to an existing .zip model to resume training")
+    parser.add_argument("--run-id", type=str, default="walker_run_1", help="Name of the run for MLflow tracking (similar to Unity's --run-id)")
+    parser.add_argument("--steps", type=int, default=30_000_000, help="Total number of timesteps to train (Default: 30 million)")
     args = parser.parse_args()
 
     # 1. Initialize MLflow Run
     mlflow.set_experiment("Godot_Walker_PPO")
     
-    run_name = "walker_baseline_v1"
-    if args.resume:
-        run_name = "walker_resumed_v1"
+    run_name = args.run_id
+    if args.resume and args.run_id == "walker_run_1":
+        run_name = "walker_resumed_1"
         
     with mlflow.start_run(run_name=run_name):
-        print("Starting MLOps tracking via MLflow...")
+        print(f"Starting MLOps tracking via MLflow... (Run ID: {run_name})")
 
         # 2. Hyperparameters
         hyperparams = {
@@ -65,7 +67,7 @@ def train():
             "gae_lambda": 0.95,
             "clip_range": 0.2,
             "ent_coef": 0.001,
-            "total_timesteps": 30_000_000 # 30 Million steps for Humanoid
+            "total_timesteps": args.steps # Use CLI argument
         }
         
         mlflow.log_params(hyperparams)
