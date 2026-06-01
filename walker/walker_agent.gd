@@ -25,7 +25,7 @@ var joint_spring_values: Array = []
 var max_torque_magnitude: float = 100.0
 var max_spring_value: float = 10000.0
 
-@export var torque_multiplier: float = 1.0 # Matched to Unity
+@export var torque_multiplier: float = 5.0 # Increased to allow lifting heavy legs in Godot
 @export var spring_multiplier: float = 1.0 # Matched to Unity
 var objective_distance: float = 20.0
 var objective_reach_distance: float = 2.25
