@@ -269,15 +269,15 @@ func get_obs() -> Dictionary:
 			var inv_parent_trans = parent_node.global_transform.inverse()
 			local_pos = inv_parent_trans * part.global_position
 			local_rot = Quaternion(inv_parent_trans.basis * part.global_transform.basis)
-			local_vel = part.linear_velocity
-			local_ang_vel = part.angular_velocity
+			local_vel = inv_parent_trans.basis * part.linear_velocity
+			local_ang_vel = inv_parent_trans.basis * part.angular_velocity
 		else:
 			# Root (Hips) observations are relative to the agent root node
 			var inv_root_trans = ragdoll_root.global_transform.inverse()
 			local_pos = ragdoll_root.to_local(part.global_position)
 			local_rot = Quaternion(inv_root_trans.basis * part.global_transform.basis)
-			local_vel = part.linear_velocity
-			local_ang_vel = part.angular_velocity
+			local_vel = inv_root_trans.basis * part.linear_velocity
+			local_ang_vel = inv_root_trans.basis * part.angular_velocity
 		
 		# Mapping: Pos/LinVel -> (x, y, -z) | Quat -> (x, y, -z, -w) | AngVel -> (-x, -y, -z)
 		
@@ -422,7 +422,7 @@ func _physics_process(_delta: float) -> void:
 
 
 func _apply_torques(torque_actions: Array) -> void:
-	# Unity applies torque in global space. maxTorqueMagnitude is 100.
+	# Unity applies torque in local joint/body space. maxTorqueMagnitude is 100.
 	var clamped_torque = clamp(max_torque_magnitude * 0.75, 0.0, max_torque_magnitude) * torque_multiplier
 	
 	for i in range(body_parts.size()):
@@ -430,15 +430,16 @@ func _apply_torques(torque_actions: Array) -> void:
 		if part:
 			var idx = i * 3
 			if idx + 2 < torque_actions.size():
-				# Convert Unity global torque (X, Y, Z) to Godot global torque (-X, -Y, Z)
+				# Convert Unity local torque (X, Y, Z) to Godot local torque (-X, -Y, Z)
 				# Torque is a pseudo-vector, so when Z is flipped (handedness change), X and Y torques are inverted.
-				var global_torque = Vector3(
+				var local_torque = Vector3(
 					-float(torque_actions[idx]), 
 					-float(torque_actions[idx + 1]), 
 					float(torque_actions[idx + 2])
 				) * clamped_torque
 				
-				part.apply_torque(global_torque)
+				# Apply in local space by transforming local torque vector into global space using the part's basis
+				part.apply_torque(part.global_transform.basis * local_torque)
 
 
 func _update_joint_springs(spring_actions: Array) -> void:
@@ -540,6 +541,10 @@ func is_done() -> bool:
 	var hips_body = body_parts[0]
 	if not hips_body:
 		return false
+	
+	# Reset if agent falls off the platform (floor surface is at Y = 0)
+	if hips_body.global_position.y < -1.0:
+		return true
 	
 	if objective_node:
 		var dist = hips_body.global_position.distance_to(objective_node.global_position)
