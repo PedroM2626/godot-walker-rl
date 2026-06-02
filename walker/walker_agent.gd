@@ -174,15 +174,12 @@ func reset() -> void:
 	
 	# 4. Objective Reset
 	if objective_node and initial_transforms.size() > 0:
-		# Randomize target position relative to the agent's start position (like Unity ML-Agents)
-		# We'll spawn it between 10 and 20 units away, at a random angle (mostly forward, between -60 and +60 degrees)
-		var distance = randf_range(10.0, 20.0)
-		var angle = randf_range(-PI/3.0, PI/3.0) # -60 to 60 degrees
-		
+		# Target is always spawned straight ahead of the agent's starting position
+		# Since the agent's observation space is 223 (no target sensors), it can only learn straight-line walking.
+		var distance = 20.0
 		var forward_dir = -ragdoll_root.global_basis.z.normalized()
-		var rotated_dir = forward_dir.rotated(Vector3.UP, angle)
 		
-		objective_node.global_position = initial_transforms[0].origin + rotated_dir * distance
+		objective_node.global_position = initial_transforms[0].origin + forward_dir * distance
 		objective_node.global_position.y = 0.5 
 		
 		previous_distance_to_objective = initial_transforms[0].origin.distance_to(objective_node.global_position)
@@ -393,7 +390,7 @@ func set_action(action) -> void:
 	var hips_body = body_parts[0]
 	if abs(current_forward_action) < 0.02 and abs(current_upward_action) < 0.02 and hips_body and objective_node:
 		var local_target = ragdoll_root.to_local(objective_node.global_position)
-		current_forward_action = clamp(local_target.z / max(objective_distance, 0.01), -1.0, 1.0)
+		current_forward_action = clamp(-local_target.z / max(objective_distance, 0.01), -1.0, 1.0)
 		current_upward_action = 1.0 if hips_body.global_position.y < 3.0 else 0.35
 		
 		for i in range(current_spring_actions.size()):

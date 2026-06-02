@@ -5,7 +5,7 @@ const SyncScript = preload("res://addons/godot_rl_agents/sync.gd")
 
 @export var time_scale := 1.0
 @export var num_envs := 32
-@export var env_spacing := 30.0
+@export var env_spacing := 80.0
 @export var onnx_model_path: String = "res://models/walker-agent-godot.onnx"
 @export var is_training: bool = true
 
