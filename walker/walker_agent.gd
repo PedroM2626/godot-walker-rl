@@ -510,6 +510,14 @@ func get_reward() -> float:
 	var forward_velocity = velocity.dot(forward_dir)
 	step_reward += clamp(forward_velocity * 0.1, 0.0, 1.0)
 	
+	# Heading alignment reward (encourages hips to face forward)
+	var hips_forward = -hips_body.global_transform.basis.z.normalized()
+	var alignment = hips_forward.dot(forward_dir) # 1.0 if facing target, -1.0 if facing backward
+	step_reward += (alignment - 1.0) * 0.05 # Penalizes turning away from target
+	
+	# Spinning penalty (discourages rotating like a top around Y-axis)
+	step_reward -= abs(hips_body.angular_velocity.y) * 0.02
+	
 	# Stand penalty if not moving
 	if velocity.length() < 0.1:
 		step_reward -= 0.01
