@@ -179,7 +179,7 @@ func reset() -> void:
 		var distance = randf_range(10.0, 20.0)
 		var angle = randf_range(-PI/3.0, PI/3.0) # -60 to 60 degrees
 		
-		var forward_dir = -ragdoll_root.global_basis.z.normalized()
+		var forward_dir = ragdoll_root.global_basis.z.normalized()
 		var rotated_dir = forward_dir.rotated(Vector3.UP, angle)
 		
 		objective_node.global_position = initial_transforms[0].origin + rotated_dir * distance
@@ -405,7 +405,7 @@ func set_action(action) -> void:
 	var hips_body = body_parts[0]
 	if abs(current_forward_action) < 0.02 and abs(current_upward_action) < 0.02 and hips_body and objective_node:
 		var local_target = ragdoll_root.to_local(objective_node.global_position)
-		current_forward_action = clamp(-local_target.z / max(objective_distance, 0.01), -1.0, 1.0)
+		current_forward_action = clamp(local_target.z / max(objective_distance, 0.01), -1.0, 1.0)
 		current_upward_action = 1.0 if hips_body.global_position.y < 3.0 else 0.35
 		
 		for i in range(current_spring_actions.size()):
@@ -477,7 +477,7 @@ func _apply_movement(forward_action: float, upward_action: float) -> void:
 	# This represents the internal strength/momentum of the Walker trying to stand/walk.
 	var root_body = body_parts[0] if body_parts.size() > 0 else null
 	if root_body:
-		var forward_force = -ragdoll_root.global_basis.z.normalized() * forward_action * 10.0
+		var forward_force = ragdoll_root.global_basis.z.normalized() * forward_action * 10.0
 		var upward_force = Vector3.UP * upward_action * 10.0
 		root_body.apply_central_force(forward_force + upward_force)
 
@@ -521,12 +521,12 @@ func get_reward() -> float:
 	
 	# Forward velocity reward
 	var velocity = hips_body.linear_velocity
-	var forward_dir = -ragdoll_root.global_basis.z.normalized()
+	var forward_dir = ragdoll_root.global_basis.z.normalized()
 	var forward_velocity = velocity.dot(forward_dir)
 	step_reward += clamp(forward_velocity * 0.1, 0.0, 1.0)
 	
 	# Heading alignment reward (encourages hips to face forward)
-	var hips_forward = -hips_body.global_transform.basis.z.normalized()
+	var hips_forward = hips_body.global_transform.basis.z.normalized()
 	var alignment = hips_forward.dot(forward_dir) # 1.0 if facing target, -1.0 if facing backward
 	step_reward += (alignment - 1.0) * 0.05 # Penalizes turning away from target
 	
