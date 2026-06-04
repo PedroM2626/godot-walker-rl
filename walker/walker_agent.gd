@@ -39,7 +39,7 @@ var spring_action_size: int = 16   # 1 per body part
 var movement_action_size: int = 2  # forward + upward
 
 ## Total action size = 66 continuous
-## Total observation size = 223 (16*13 body parts + 15 non-null joints)
+## Total observation size = 226 (16*13 body parts + 15 non-null joints + 3 target relative pos)
 
 var previous_distance_to_objective: float = 0.0
 var current_steps: int = 0
@@ -174,12 +174,15 @@ func reset() -> void:
 	
 	# 4. Objective Reset
 	if objective_node and initial_transforms.size() > 0:
-		# Target is always spawned straight ahead of the agent's starting position
-		# Since the agent's observation space is 223 (no target sensors), it can only learn straight-line walking.
-		var distance = 20.0
-		var forward_dir = -ragdoll_root.global_basis.z.normalized()
+		# Randomize target position relative to the agent's start position in a front cone
+		# Spawn it between 10 and 20 units away, at a random angle (mostly forward, between -60 and +60 degrees)
+		var distance = randf_range(10.0, 20.0)
+		var angle = randf_range(-PI/3.0, PI/3.0) # -60 to 60 degrees
 		
-		objective_node.global_position = initial_transforms[0].origin + forward_dir * distance
+		var forward_dir = -ragdoll_root.global_basis.z.normalized()
+		var rotated_dir = forward_dir.rotated(Vector3.UP, angle)
+		
+		objective_node.global_position = initial_transforms[0].origin + rotated_dir * distance
 		objective_node.global_position.y = 0.5 
 		
 		previous_distance_to_objective = initial_transforms[0].origin.distance_to(objective_node.global_position)
@@ -321,20 +324,32 @@ func get_obs() -> Dictionary:
 			var spring_val = joint_spring_values[i] / max_spring_value
 			obs.append(clamp(spring_val, 0.0, 1.0))
 	
+	# 3. Target relative position (3 values = 226 total)
+	var hips_body = body_parts[0] if body_parts.size() > 0 else null
+	if objective_node and hips_body:
+		var local_target_pos = hips_body.global_transform.inverse() * objective_node.global_position
+		obs.append(local_target_pos.x)
+		obs.append(local_target_pos.y)
+		obs.append(-local_target_pos.z) # Inverted for Z alignment
+	else:
+		obs.append(0.0)
+		obs.append(0.0)
+		obs.append(0.0)
+	
 	# FINAL SANITY CHECK
-	if obs.size() != 223:
-		printerr("WalkerAgent ERROR: Obs size mismatch! Got ", obs.size(), " expected 223")
-		while obs.size() < 223:
+	if obs.size() != 226:
+		printerr("WalkerAgent ERROR: Obs size mismatch! Got ", obs.size(), " expected 226")
+		while obs.size() < 226:
 			obs.append(0.0)
-		if obs.size() > 223:
-			obs = obs.slice(0, 223)
+		if obs.size() > 226:
+			obs = obs.slice(0, 226)
 
 	return {"obs": obs}
 
 
 func get_obs_space() -> Dictionary:
 	return {
-		"obs": {"size": [223], "space": "box"},
+		"obs": {"size": [226], "space": "box"},
 	}
 
 
