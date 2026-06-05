@@ -239,7 +239,7 @@ func get_obs() -> Dictionary:
 	
 	# If not yet initialized, return zeros
 	if body_parts.size() == 0:
-		for i in range(223):
+		for i in range(226):
 			obs.append(0.0)
 		return {"obs": obs}
 	

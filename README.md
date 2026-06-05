@@ -107,3 +107,19 @@ Para acompanhar os gráficos em tempo real da evolução da média de passos de 
 mlflow ui --host 0.0.0.0 --port 5000
 ```
 Abra o navegador e acesse: [http://localhost:5000](http://localhost:5000)
+
+---
+
+## Executar a Inferência do Modelo no Godot
+
+Após a conclusão do treinamento e exportação do modelo ONNX (`walker_model.onnx`), os pesos atualizados foram copiados para [models/walker_model.onnx](file:///d:/godot%20walker/godot-walker/models/walker_model.onnx).
+
+Para ver o Walker caminhando fisicamente no Godot utilizando o cérebro treinado pela rede neural:
+
+1. Abra o projeto no **Godot Editor**.
+2. Abra a cena raiz: `walker/main.tscn`.
+3. No nó raiz `Main`, localize o inspetor de propriedades (Inspector) no painel direito.
+4. Desmarque a caixa de seleção da propriedade **`Is Training`** (definindo-a como `false`).
+5. Certifique-se de que a propriedade **`Onnx Model Path`** esteja apontando para `res://models/walker_model.onnx` (já configurado como padrão).
+6. Pressione o botão **Play (F5)** do Godot. O agente começará a caminhar automaticamente usando a inferência direta do modelo ONNX, sem necessidade de rodar o servidor Python de RL.
+

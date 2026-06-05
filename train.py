@@ -54,6 +54,7 @@ def train():
     parser.add_argument("--steps", type=int, default=30_000_000, help="Total number of timesteps to train (Default: 30 million)")
     parser.add_argument("--env", type=str, default=None, help="Path to the exported Godot executable")
     parser.add_argument("--n-parallel", type=int, default=1, help="Number of parallel Godot processes to launch (Default: 1)")
+    parser.add_argument("--mlflow-run-id", type=str, default=None, help="Existing MLflow Run ID to resume logging metrics to")
     args = parser.parse_args()
 
     # 1. Initialize MLflow Run
@@ -63,8 +64,14 @@ def train():
     if args.resume and args.run_id == "walker_run_1":
         run_name = "walker_resumed_1"
         
-    with mlflow.start_run(run_name=run_name):
-        print(f"Starting MLOps tracking via MLflow... (Run ID: {run_name})")
+    start_run_kwargs = {}
+    if args.mlflow_run_id:
+        start_run_kwargs["run_id"] = args.mlflow_run_id
+    else:
+        start_run_kwargs["run_name"] = run_name
+        
+    with mlflow.start_run(**start_run_kwargs) as run:
+        print(f"Starting MLOps tracking via MLflow... (Run ID: {run.info.run_id})")
 
         # 2. Hyperparameters
         hyperparams = {
