@@ -45,6 +45,7 @@ def train():
     parser.add_argument("--resume", type=str, default=None, help="Path to an existing .zip model to resume training")
     parser.add_argument("--run-id", type=str, default="walker_run_1", help="Name of the run for MLflow tracking (similar to Unity's --run-id)")
     parser.add_argument("--steps", type=int, default=30_000_000, help="Total number of timesteps to train (Default: 30 million)")
+    parser.add_argument("--env", type=str, default=None, help="Path to the exported Godot executable")
     args = parser.parse_args()
 
     # 1. Initialize MLflow Run
@@ -79,7 +80,7 @@ def train():
         # 3. Create Godot Environment (using default port 10008)
         # Assumes you have the Godot project exported or running from the editor
         print("Waiting for Godot environment to connect...")
-        env = StableBaselinesGodotEnv(env_path=None, speedup=8) # Run in editor, speed up simulation
+        env = StableBaselinesGodotEnv(env_path=args.env, speedup=8) # Run in editor if None, else run headless binary
         
         # 4. Initialize or Load PPO Model
         if args.resume:

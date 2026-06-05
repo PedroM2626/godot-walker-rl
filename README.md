@@ -17,25 +17,19 @@ Este projeto é um port do exemplo Humanoid Walker da Unity ML-Agents para Godot
 
 ## Como Treinar (Recomendado)
 
-Se a IA convertida da Unity precisar de ajustes, você pode treiná-la novamente usando nosso pipeline de MLOps:
+O pipeline de MLOps suporta treinamento acelerado por GPU usando CUDA:
 
-1. Recomendado usar o ambiente isolado do Docker. Crie e rode o container:
-   ```bash
-   docker build -t godot-mlops .
-   docker run -p 11008:11008 -p 5000:5000 -v $(pwd):/app godot-mlops
-   ```
-2. Ou instale as dependências localmente:
+1. Instale as dependências com suporte a CUDA localmente (no seu ambiente virtual):
    ```bash
    pip install -r requirements.txt
    ```
-2. Abra o projeto no Godot Editor.
-3. No nó `Sync` (no `main.tscn`), mude o `Control Mode` para `TRAINING`.
-4. Execute o script de treino:
+2. Para rodar o treinamento em modo headless com a GPU e usando o executavel compilado do Godot:
    ```bash
-   python train.py
+   python train.py --env "./Godot Walker.exe" --resume "./checkpoints/walker_model_8500000_steps.zip" --run-id "walker_training_226"
    ```
-5. A IA começará a aprender. O progresso é registrado usando o MLflow.
-6. Acompanhe os resultados e os artefatos (modelos, scripts, hiperparâmetros) rodando:
+   *Nota: O treinamento foi configurado para retomar a partir do checkpoint de 8.5M steps.*
+3. A IA começará a aprender. O progresso é registrado usando o MLflow.
+4. Acompanhe os resultados e os artefatos (modelos, scripts, hiperparâmetros) rodando:
    ```bash
    mlflow ui --host 0.0.0.0
    ```
