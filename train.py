@@ -3,6 +3,7 @@ import mlflow
 import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.vec_env import VecMonitor
 from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
 from godot_rl.core.godot_env import GodotEnv
 
@@ -17,26 +18,32 @@ class MLflowLoggingCallback(BaseCallback):
         self.episode_lengths = []
 
     def _on_step(self) -> bool:
-        # Check if any environments are done
+        # Collect episode metrics during the rollout
         dones = self.locals.get("dones")
-        rewards = self.locals.get("rewards")
-        
         if dones is not None:
             for i, done in enumerate(dones):
                 if done:
-                    # In a real scenario, you extract the actual episode reward from SB3's info dict
                     info = self.locals["infos"][i]
                     if "episode" in info:
-                        mlflow.log_metric("episode_reward", info["episode"]["r"], step=self.num_timesteps)
-                        mlflow.log_metric("episode_length", info["episode"]["l"], step=self.num_timesteps)
-        
-        # Log basic training metrics every 10000 steps
-        if self.num_timesteps % 10000 == 0:
-            if len(self.model.ep_info_buffer) > 0:
-                mean_reward = np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
-                mlflow.log_metric("mean_reward_100_ep", mean_reward, step=self.num_timesteps)
-        
+                        self.episode_rewards.append(info["episode"]["r"])
+                        self.episode_lengths.append(info["episode"]["l"])
         return True
+
+    def _on_rollout_end(self) -> None:
+        # Log mean metrics at the end of the rollout (once per iteration/rollout)
+        # to avoid blocking on synchronous disk I/O on every single step.
+        if len(self.episode_rewards) > 0:
+            mean_reward = np.mean(self.episode_rewards)
+            mean_length = np.mean(self.episode_lengths)
+            mlflow.log_metric("episode_reward", mean_reward, step=self.num_timesteps)
+            mlflow.log_metric("episode_length", mean_length, step=self.num_timesteps)
+            self.episode_rewards.clear()
+            self.episode_lengths.clear()
+            
+        # Log rolling mean reward from SB3's buffer
+        if len(self.model.ep_info_buffer) > 0:
+            mean_reward_100 = np.mean([ep_info["r"] for ep_info in self.model.ep_info_buffer])
+            mlflow.log_metric("mean_reward_100_ep", mean_reward_100, step=self.num_timesteps)
 
 import argparse
 
@@ -46,6 +53,7 @@ def train():
     parser.add_argument("--run-id", type=str, default="walker_run_1", help="Name of the run for MLflow tracking (similar to Unity's --run-id)")
     parser.add_argument("--steps", type=int, default=30_000_000, help="Total number of timesteps to train (Default: 30 million)")
     parser.add_argument("--env", type=str, default=None, help="Path to the exported Godot executable")
+    parser.add_argument("--n-parallel", type=int, default=1, help="Number of parallel Godot processes to launch (Default: 1)")
     args = parser.parse_args()
 
     # 1. Initialize MLflow Run
@@ -77,10 +85,11 @@ def train():
         if args.resume:
             mlflow.set_tag("resumed_from", args.resume)
         
-        # 3. Create Godot Environment (using default port 10008)
+        # 3. Create Godot Environment (using default port 10008 / 11008)
         # Assumes you have the Godot project exported or running from the editor
         print("Waiting for Godot environment to connect...")
-        env = StableBaselinesGodotEnv(env_path=args.env, speedup=8) # Run in editor if None, else run headless binary
+        env = StableBaselinesGodotEnv(env_path=args.env, n_parallel=args.n_parallel, speedup=8) # Run in editor if None, else run headless binary
+        env = VecMonitor(env)
         
         # 4. Initialize or Load PPO Model
         if args.resume:

@@ -23,11 +23,11 @@ O pipeline de MLOps suporta treinamento acelerado por GPU usando CUDA:
    ```bash
    pip install -r requirements.txt
    ```
-2. Para rodar o treinamento em modo headless com a GPU e usando o executavel compilado do Godot:
+2. Para rodar o treinamento em modo headless com a GPU e usando o executavel compilado do Godot (distribuindo a física em múltiplos processos paralelos):
    ```bash
-   python train.py --env "./Godot Walker.exe" --resume "./checkpoints/walker_model_8500000_steps.zip" --run-id "walker_training_226"
+   python train.py --env "./Godot Walker.exe" --resume "./checkpoints/walker_model_8500000_steps.zip" --run-id "walker_training_226" --n-parallel 4
    ```
-   *Nota: O treinamento foi configurado para retomar a partir do checkpoint de 8.5M steps.*
+   *Nota: O parâmetro `--n-parallel 4` criará 4 instâncias simultâneas do Godot executadas em paralelo, dividindo a carga de física pelos núcleos do processador e aumentando a taxa de quadros geral do treinamento de forma linear.*
 3. A IA começará a aprender. O progresso é registrado usando o MLflow.
 4. Acompanhe os resultados e os artefatos (modelos, scripts, hiperparâmetros) rodando:
    ```bash
