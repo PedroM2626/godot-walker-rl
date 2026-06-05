@@ -86,7 +86,10 @@ def train():
             "total_timesteps": args.steps # Use CLI argument
         }
         
-        mlflow.log_params(hyperparams)
+        try:
+            mlflow.log_params(hyperparams)
+        except Exception as e:
+            print(f"[MLflow Warning] Could not log parameters (they might be already logged): {e}")
         mlflow.set_tag("model_type", "PPO")
         mlflow.set_tag("environment", "Godot-WalkerRagdoll")
         if args.resume:

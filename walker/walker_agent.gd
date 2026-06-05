@@ -486,9 +486,9 @@ func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
 	if other_body.name == "Floor" or other_body is StaticBody3D:
 		var part_idx = body_parts.find(part)
 		
-		# 0: Hips, 1: Chest, 2: Spine, 3: Head
-		if part_idx >= 0 and part_idx <= 3:
-			# Only critical parts cause reset
+		# Only feet (6: FootL, 9: FootR) are allowed to touch the floor.
+		# Any other part touching the floor triggers a reset to prevent crawling/knee-walking.
+		if part_idx >= 0 and part_idx != 6 and part_idx != 9:
 			reward -= 1.0
 			done = true
 
