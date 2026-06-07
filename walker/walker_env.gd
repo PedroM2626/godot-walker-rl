@@ -8,9 +8,8 @@ class_name WalkerEnv
 @onready var objective: Node3D = $Objective
 
 func _ready() -> void:
-	# Ragdoll builds itself in _ready(), so we defer agent initialization
-	# to ensure all physics bodies and joints are fully created
-	call_deferred("_initialize_agent")
+	# Initialize agent synchronously so SyncNode can get valid observations on the first frame
+	_initialize_agent()
 
 
 func _initialize_agent() -> void:
