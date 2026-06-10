@@ -75,15 +75,16 @@ def train():
 
         # 2. Hyperparameters
         hyperparams = {
-            "learning_rate": 0.0003,
+            "learning_rate": 0.0001,   # Reduzido de 0.0003 para parar de overshooting
             "n_steps": 2048,
-            "batch_size": 256,
-            "n_epochs": 10,
-            "gamma": 0.99,
+            "batch_size": 512,          # Aumentado de 256 para gradientes mais estáveis
+            "n_epochs": 20,            # Aumentado de 10 para extrair mais sinal por rollout
+            "gamma": 0.995,            # Aumentado para valorizar mais sobrevivencia longa
             "gae_lambda": 0.95,
-            "clip_range": 0.2,
-            "ent_coef": 0.001,
-            "total_timesteps": args.steps # Use CLI argument
+            "clip_range": 0.1,         # Reduzido de 0.2 para forçar updates menores
+            "ent_coef": 0.005,         # Aumentado para manter exploração saudável
+            "target_kl": 0.05,         # NOVO: para atualização antecipada se KL explodir
+            "total_timesteps": args.steps
         }
         
         try:
@@ -107,8 +108,15 @@ def train():
             model = PPO.load(
                 args.resume, 
                 env=env,
-                # In SB3, if you want to update learning rate or other params on resume, you can pass them here via custom_objects
-                custom_objects={"learning_rate": hyperparams["learning_rate"]},
+                custom_objects={
+                    "learning_rate": hyperparams["learning_rate"],
+                    "clip_range": hyperparams["clip_range"],
+                    "n_epochs": hyperparams["n_epochs"],
+                    "batch_size": hyperparams["batch_size"],
+                    "ent_coef": hyperparams["ent_coef"],
+                    "target_kl": hyperparams["target_kl"],
+                    "gamma": hyperparams["gamma"],
+                },
                 tensorboard_log="./tensorboard_logs/"
             )
         else:
@@ -124,6 +132,7 @@ def train():
                 gae_lambda=hyperparams["gae_lambda"],
                 clip_range=hyperparams["clip_range"],
                 ent_coef=hyperparams["ent_coef"],
+                target_kl=hyperparams["target_kl"],
                 verbose=1,
                 tensorboard_log="./tensorboard_logs/"
             )

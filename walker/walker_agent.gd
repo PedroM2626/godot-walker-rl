@@ -41,6 +41,14 @@ var movement_action_size: int = 2  # forward + upward
 ## Total action size = 66 continuous
 ## Total observation size = 226 (16*13 body parts + 15 non-null joints + 3 target relative pos)
 
+# Cached actions for continuous physics application
+var current_torque_actions: Array = []
+var current_spring_actions: Array = []
+var current_forward_action: float = 0.0
+var current_upward_action: float = 0.0
+
+var _first_action_received: bool = false
+
 var previous_distance_to_objective: float = 0.0
 var current_steps: int = 0
 var current_episode: int = 1
@@ -366,14 +374,6 @@ func get_action_space() -> Dictionary:
 	}
 
 
-# Cached actions for continuous physics application
-var current_torque_actions: Array = []
-var current_spring_actions: Array = []
-var current_forward_action: float = 0.0
-var current_upward_action: float = 0.0
-
-var _first_action_received: bool = false
-
 func set_action(action) -> void:
 	if body_parts.size() == 0:
 		return
@@ -486,9 +486,9 @@ func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
 	if other_body.name == "Floor" or other_body is StaticBody3D:
 		var part_idx = body_parts.find(part)
 		
-		# Only feet (6: FootL, 9: FootR) are allowed to touch the floor.
-		# Any other part touching the floor triggers a reset to prevent crawling/knee-walking.
-		if part_idx >= 0 and part_idx != 6 and part_idx != 9:
+		# 0: Hips, 1: Chest, 2: Spine, 3: Head
+		if part_idx >= 0 and part_idx <= 3:
+			# Only critical parts cause reset
 			reward -= 1.0
 			done = true
 

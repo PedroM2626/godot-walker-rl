@@ -21,6 +21,9 @@ var hand_r: RigidBody3D
 var joints: Array = []
 var visual_model: Node3D
 
+var joint_lower_limits: Array = []  # Array of Vector3 (degrees), indexed same as joints
+var joint_upper_limits: Array = []  # Array of Vector3 (degrees), indexed same as joints
+
 var fbx_mapping = {
 	"Hips": "hips",
 	"Spine": "spine",
@@ -110,67 +113,67 @@ func _ready() -> void:
 
 func build_ragdoll() -> void:
 	# ===== HIPS =====
-	hips = _create_body_part("Hips", Vector3(0.000, 3.670, 0.000), 15.0, _capsule_shape(0.366, 1.284))
+	hips = _create_body_part("Hips", Vector3(0.000, 2.468, 0.000), 15.0, _capsule_shape(0.366, 1.284))
 	add_child(hips)
 
 	# ===== SPINE =====
-	spine = _create_body_part("Spine", Vector3(0.000, 4.353, 0.000), 10.0, _capsule_shape(0.525, 0.886))
+	spine = _create_body_part("Spine", Vector3(0.000, 3.151, 0.000), 10.0, _capsule_shape(0.525, 0.886))
 	add_child(spine)
 
 	# ===== CHEST =====
-	chest = _create_body_part("Chest", Vector3(0.000, 5.158, 0.000), 8.0, _capsule_shape(0.384, 1.509))
+	chest = _create_body_part("Chest", Vector3(0.000, 3.956, 0.000), 8.0, _capsule_shape(0.384, 1.509))
 	add_child(chest)
 
 	# ===== HEAD =====
-	head = _create_body_part("Head", Vector3(0.000, 6.520, 0.000), 6.0, _sphere_shape(0.650))
+	head = _create_body_part("Head", Vector3(0.000, 5.318, 0.000), 6.0, _sphere_shape(0.650))
 	add_child(head)
 
 	# ===== THIGHL =====
-	thigh_l = _create_body_part("ThighL", Vector3(-0.400, 2.870, 0.000), 14.0, _capsule_shape(0.288, 1.366, false))
+	thigh_l = _create_body_part("ThighL", Vector3(-0.400, 1.668, 0.000), 14.0, _capsule_shape(0.288, 1.366, false))
 	add_child(thigh_l)
 
 	# ===== SHINL =====
-	shin_l = _create_body_part("ShinL", Vector3(-0.400, 1.870, 0.000), 7.0, _capsule_shape(0.195, 1.218, false))
+	shin_l = _create_body_part("ShinL", Vector3(-0.400, 0.668, 0.000), 7.0, _capsule_shape(0.195, 1.218, false))
 	add_child(shin_l)
 
 	# ===== FOOTL =====
-	foot_l = _create_body_part("FootL", Vector3(-0.400, 1.270, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
+	foot_l = _create_body_part("FootL", Vector3(-0.400, 0.068, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
 	add_child(foot_l)
 
 	# ===== THIGHR =====
-	thigh_r = _create_body_part("ThighR", Vector3(0.400, 2.870, 0.000), 14.0, _capsule_shape(0.288, 1.366, false))
+	thigh_r = _create_body_part("ThighR", Vector3(0.400, 1.668, 0.000), 14.0, _capsule_shape(0.288, 1.366, false))
 	add_child(thigh_r)
 
 	# ===== SHINR =====
-	shin_r = _create_body_part("ShinR", Vector3(0.400, 1.870, 0.000), 7.0, _capsule_shape(0.195, 1.218, false))
+	shin_r = _create_body_part("ShinR", Vector3(0.400, 0.668, 0.000), 7.0, _capsule_shape(0.195, 1.218, false))
 	add_child(shin_r)
 
 	# ===== FOOTR =====
-	foot_r = _create_body_part("FootR", Vector3(0.400, 1.270, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
+	foot_r = _create_body_part("FootR", Vector3(0.400, 0.068, -0.100), 5.0, _box_shape(Vector3(0.350, 0.136, 0.550)))
 	add_child(foot_r)
 
 	# ===== ARML =====
-	arm_l = _create_body_part("ArmL", Vector3(-1.250, 5.158, 0.000), 4.0, _capsule_shape(0.268, 1.270, false))
+	arm_l = _create_body_part("ArmL", Vector3(-1.250, 3.956, 0.000), 4.0, _capsule_shape(0.268, 1.270, false))
 	add_child(arm_l)
 
 	# ===== FOREARML =====
-	forearm_l = _create_body_part("ForearmL", Vector3(-2.250, 5.158, 0.000), 3.0, _capsule_shape(0.231, 1.110, false))
+	forearm_l = _create_body_part("ForearmL", Vector3(-2.250, 3.956, 0.000), 3.0, _capsule_shape(0.231, 1.110, false))
 	add_child(forearm_l)
 
 	# ===== HANDL =====
-	hand_l = _create_body_part("HandL", Vector3(-2.950, 5.158, 0.000), 2.0, _sphere_shape(0.250))
+	hand_l = _create_body_part("HandL", Vector3(-2.950, 3.956, 0.000), 2.0, _sphere_shape(0.250))
 	add_child(hand_l)
 
 	# ===== ARMR =====
-	arm_r = _create_body_part("ArmR", Vector3(1.250, 5.158, 0.000), 4.0, _capsule_shape(0.268, 1.270, false))
+	arm_r = _create_body_part("ArmR", Vector3(1.250, 3.956, 0.000), 4.0, _capsule_shape(0.268, 1.270, false))
 	add_child(arm_r)
 
 	# ===== FOREARMR =====
-	forearm_r = _create_body_part("ForearmR", Vector3(2.250, 5.158, 0.000), 3.0, _capsule_shape(0.231, 1.110, false))
+	forearm_r = _create_body_part("ForearmR", Vector3(2.250, 3.956, 0.000), 3.0, _capsule_shape(0.231, 1.110, false))
 	add_child(forearm_r)
 
 	# ===== HANDR =====
-	hand_r = _create_body_part("HandR", Vector3(2.950, 5.158, 0.000), 2.0, _sphere_shape(0.250))
+	hand_r = _create_body_part("HandR", Vector3(2.950, 3.956, 0.000), 2.0, _sphere_shape(0.250))
 	add_child(hand_r)
 
 	var spine_joint = _create_joint("Spine_joint", spine, hips,
@@ -249,6 +252,45 @@ func build_ragdoll() -> void:
 	add_child(hand_r_joint)
 
 	joints = [null, chest_joint, spine_joint, head_joint, thigh_l_joint, shin_l_joint, foot_l_joint, thigh_r_joint, shin_r_joint, foot_r_joint, arm_l_joint, forearm_l_joint, hand_l_joint, arm_r_joint, forearm_r_joint, hand_r_joint]
+
+	# Joint limits in degrees, same order as joints array
+	# [null(hips), chest, spine, head, thigh_l, shin_l, foot_l, thigh_r, shin_r, foot_r, arm_l, forearm_l, hand_l, arm_r, forearm_r, hand_r]
+	joint_lower_limits = [
+		Vector3.ZERO,                     # [0] hips (no joint)
+		Vector3(-20.0, -20.0, -15.0),    # [1] chest_joint
+		Vector3(-20.0, -20.0, -15.0),    # [2] spine_joint
+		Vector3(-40.0, -40.0, -40.0),    # [3] head_joint
+		Vector3(-90.0, -20.0, -30.0),    # [4] thigh_l_joint
+		Vector3(0.0,    0.0,   0.0),     # [5] shin_l_joint
+		Vector3(-20.0, -20.0, -20.0),    # [6] foot_l_joint
+		Vector3(-90.0, -20.0, -30.0),    # [7] thigh_r_joint
+		Vector3(0.0,    0.0,   0.0),     # [8] shin_r_joint
+		Vector3(-20.0, -20.0, -20.0),    # [9] foot_r_joint
+		Vector3(0.0,  -120.0, -100.0),   # [10] arm_l_joint
+		Vector3(0.0,  -120.0,   0.0),    # [11] forearm_l_joint
+		Vector3(-30.0, -30.0, -30.0),    # [12] hand_l_joint
+		Vector3(0.0,  -120.0, -100.0),   # [13] arm_r_joint
+		Vector3(0.0,  -120.0,   0.0),    # [14] forearm_r_joint
+		Vector3(-30.0, -30.0, -30.0),    # [15] hand_r_joint
+	]
+	joint_upper_limits = [
+		Vector3.ZERO,                    # [0] hips
+		Vector3(20.0,  20.0,  15.0),    # [1] chest_joint
+		Vector3(20.0,  20.0,  15.0),    # [2] spine_joint
+		Vector3(40.0,  40.0,  40.0),    # [3] head_joint
+		Vector3(30.0,  20.0,  30.0),    # [4] thigh_l_joint
+		Vector3(120.0,  0.0,   0.0),    # [5] shin_l_joint
+		Vector3(20.0,  20.0,  20.0),    # [6] foot_l_joint
+		Vector3(30.0,  20.0,  30.0),    # [7] thigh_r_joint
+		Vector3(120.0,  0.0,   0.0),    # [8] shin_r_joint
+		Vector3(20.0,  20.0,  20.0),    # [9] foot_r_joint
+		Vector3(0.0,   60.0, 100.0),    # [10] arm_l_joint
+		Vector3(0.0,    0.0,   0.0),    # [11] forearm_l_joint
+		Vector3(30.0,  30.0,  30.0),    # [12] hand_l_joint
+		Vector3(0.0,   60.0, 100.0),    # [13] arm_r_joint
+		Vector3(0.0,    0.0,   0.0),    # [14] forearm_r_joint
+		Vector3(30.0,  30.0,  30.0),    # [15] hand_r_joint
+	]
 
 
 func _physics_process(_delta: float) -> void:
