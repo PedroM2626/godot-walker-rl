@@ -1,7 +1,13 @@
-stable-baselines3==2.3.2
-godot-rl==0.7.3
-mlflow==2.13.0
-onnx==1.16.1
-onnxruntime==1.18.0
+# Conjunto comprovado (treino 42M steps + venv recriada em 2026-09-11, Python 3.10, RTX 4070).
+# IMPORTANTE: manter numpy<2 — numpy 2.x quebra gym/opencv usados pelo SB3.
+numpy==1.24.4
+stable-baselines3==2.4.0
+godot-rl==0.8.2
+mlflow==2.17.2
+onnx==1.17.0
+onnxruntime==1.19.2
 tensorboard==2.16.2
 psutil==5.9.8
+# torch com CUDA 12.1 — instalar separadamente ANTES deste arquivo:
+#   pip install "torch==2.4.1+cu121" --index-url https://download.pytorch.org/whl/cu121
+# (sem GPU NVIDIA, use o torch padrão do PyPI.)

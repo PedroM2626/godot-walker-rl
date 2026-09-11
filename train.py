@@ -7,6 +7,10 @@ from stable_baselines3.common.vec_env import VecMonitor
 from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
 from godot_rl.core.godot_env import GodotEnv
 
+# 4 processos × 32 envs de ragdoll cada estouram os 60s padrão de accept()
+# na primeira carga (compilação de shaders + init de física). 300s é folgado.
+GodotEnv.DEFAULT_TIMEOUT = 300
+
 class MLflowLoggingCallback(BaseCallback):
     """
     Custom callback for logging training metrics to MLflow
@@ -78,12 +82,13 @@ def train():
             "learning_rate": 0.0001,   # Reduzido de 0.0003 para parar de overshooting
             "n_steps": 2048,
             "batch_size": 512,          # Aumentado de 256 para gradientes mais estáveis
-            "n_epochs": 20,            # Aumentado de 10 para extrair mais sinal por rollout
-            "gamma": 0.995,            # Aumentado para valorizar mais sobrevivencia longa
+            "n_epochs": 10,            # Reduzido de 20: com episódios curtos, 20 epochs só re-ajusta queda
+            "gamma": 0.995,            # Mantido: com eps de ~7 steps o desconto é irrelevante; vale p/ quando sobreviver
             "gae_lambda": 0.95,
             "clip_range": 0.1,         # Reduzido de 0.2 para forçar updates menores
             "ent_coef": 0.005,         # Aumentado para manter exploração saudável
             "target_kl": 0.05,         # NOVO: para atualização antecipada se KL explodir
+            "log_std_init": -1.0,      # NOVO: std inicial ~0.37 (era 1.0) — ação inicial menos violenta
             "total_timesteps": args.steps
         }
         
@@ -116,14 +121,16 @@ def train():
                     "ent_coef": hyperparams["ent_coef"],
                     "target_kl": hyperparams["target_kl"],
                     "gamma": hyperparams["gamma"],
+                    # SEM policy_kwargs aqui: no resume a arquitetura/std vêm dos
+                    # pesos salvos (ex.: checkpoint de junho); sobrescrever quebra o load.
                 },
                 tensorboard_log="./tensorboard_logs/"
             )
         else:
             print("Initializing new PPO model...")
             model = PPO(
-                "MultiInputPolicy", 
-                env, 
+                "MultiInputPolicy",
+                env,
                 learning_rate=hyperparams["learning_rate"],
                 n_steps=hyperparams["n_steps"],
                 batch_size=hyperparams["batch_size"],
@@ -133,6 +140,7 @@ def train():
                 clip_range=hyperparams["clip_range"],
                 ent_coef=hyperparams["ent_coef"],
                 target_kl=hyperparams["target_kl"],
+                policy_kwargs={"log_std_init": hyperparams["log_std_init"]},
                 verbose=1,
                 tensorboard_log="./tensorboard_logs/"
             )

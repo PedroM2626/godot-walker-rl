@@ -25,13 +25,37 @@ var joint_spring_values: Array = []
 var max_torque_magnitude: float = 100.0
 var max_spring_value: float = 10000.0
 
-@export var torque_multiplier: float = 5.0 # Increased to allow lifting heavy legs in Godot
+@export var torque_multiplier: float = 2.0 # Reduzido de 5.0: 375 de torque com política aleatória arrebentava o ragdoll em <1s
 @export var spring_multiplier: float = 1.0 # Matched to Unity
 var objective_distance: float = 20.0
 var objective_reach_distance: float = 2.25
-var progress_reward_scale: float = 0.03 # Matched to Unity
-var objective_reward_val: float = 2.0
-var time_penalty_per_step: float = 0.001
+var progress_reward_scale: float = 0.1 # Denso: qualquer movimento p/ o alvo paga (era 0.03, fraco demais p/ guiar)
+var objective_reward_val: float = 10.0 # bem alta: chegar no alvo é o objetivo
+
+## --- Recompensa: vivo + postura + objetivo (SEM punir o estilo de locomoção) ---
+## Morte = qualquer parte que não seja pé encostando no chão (ver _on_body_part_entered).
+## 6: FootL, 9: FootR são os únicos contatos permitidos.
+@export var alive_bonus: float = 0.05 # por step vivo — 20 steps sobrevividos compensam 1 morte
+@export var death_penalty: float = 1.0 # ao morrer (uma vez, no step final, via is_done())
+@export var posture_reward_scale: float = 0.05 # tronco ereto (neutro quanto ao jeito de andar)
+
+## --- Estágio B3 (calibração do ambiente, SEM punição) ---
+## B1 e B2 ambos desmontam o crawler por motivos opostos: B1 ganha sobrevivência
+## mas não ensina a andar, B2 mata o apoio de joelhos num pulo impossível.
+## Aqui NÃO recompensamos "não tocar o chão" — só medimos. Eventos de morte no
+## fluxo B3 vão ser ignorados pelo registro e o episódio continua.
+## Calibration-only: o treino promotion/decisão usa esses logs depois.
+@export var strict_feet_death: bool = false
+@export var limb_contact_penalty: float = 0.0 # ZERO em B3
+var _limb_contact: bool = false
+var _limb_count_last_step: int = 0
+## Chave pública de calibração: últimos membros que tocaram o chão.
+var contact_flags: Dictionary = {}
+
+## Escala de obs (substituto do VecNormalize, que quebraria o ONNX raw do Godot):
+## alvo chega dividido por 20, velocidades clipadas em ±10. Contrato 226/66 inalterado.
+const OBS_TARGET_SCALE: float = 20.0
+const OBS_VEL_CLAMP: float = 10.0
 
 ## Action sizes (matching Unity agent)
 var torque_action_size: int = 48   # 16 body parts * 3 torque axes
@@ -179,7 +203,7 @@ func reset() -> void:
 	# 3. Reset spring tracking
 	for i in range(joint_spring_values.size()):
 		joint_spring_values[i] = 1.0
-	
+
 	# 4. Objective Reset
 	if objective_node and initial_transforms.size() > 0:
 		# Randomize target position relative to the agent's start position in a front cone
@@ -194,7 +218,8 @@ func reset() -> void:
 		objective_node.global_position.y = 0.5 
 		
 		previous_distance_to_objective = initial_transforms[0].origin.distance_to(objective_node.global_position)
-	
+
+	_limb_contact = false
 	current_steps = 0
 	needs_reset = false
 
@@ -211,7 +236,7 @@ func _save_initial_state() -> void:
 
 
 # ============================================================
-# Observation Space: 223 values
+# Observation Space: 226 values (CONTRATO CONGELADO — ver tests/test_obs_action_contract.py)
 # ============================================================
 # Per body part (16 parts, 13 values each = 208):
 #   - local position (3)
@@ -220,7 +245,8 @@ func _save_initial_state() -> void:
 #   - angular velocity (3)
 # Per joint (15 non-null joints, 1 value each = 15):
 #   - normalized spring value
-# Total: 208 + 15 = 223
+# Target relative position (3 values)
+# Total: 208 + 15 + 3 = 226
 
 # Define the physical hierarchy for observations (child -> parent)
 const BODY_PART_PARENTS: Dictionary = {
@@ -312,17 +338,17 @@ func get_obs() -> Dictionary:
 		obs.append(q_z)
 		obs.append(q_w)
 		
-		# Local Velocity (3)
+		# Local Velocity (3) — clipada em ±OBS_VEL_CLAMP (flail gera picos que cegam o MLP)
 		# Unity Vel = (Godot X, Godot Y, -Godot Z)
-		obs.append(local_vel.x)
-		obs.append(local_vel.y)
-		obs.append(-local_vel.z) 
-		
+		obs.append(clampf(local_vel.x, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
+		obs.append(clampf(local_vel.y, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
+		obs.append(clampf(-local_vel.z, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
+
 		# Local Angular Velocity (3)
 		# Unity AngVel = (-Godot X, -Godot Y, Godot Z)
-		obs.append(-local_ang_vel.x) 
-		obs.append(-local_ang_vel.y) 
-		obs.append(local_ang_vel.z)
+		obs.append(clampf(-local_ang_vel.x, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
+		obs.append(clampf(-local_ang_vel.y, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
+		obs.append(clampf(local_ang_vel.z, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
 	
 	# 2. Joint observations (15 joints * 1 value = 15)
 	for i in range(1, 16): # Force exactly 15 iterations for joints 1-15
@@ -333,12 +359,13 @@ func get_obs() -> Dictionary:
 			obs.append(clamp(spring_val, 0.0, 1.0))
 	
 	# 3. Target relative position (3 values = 226 total)
+	# Normalizado por OBS_TARGET_SCALE (alvo spawn 10-20m >> resto da obs ~±2)
 	var hips_body = body_parts[0] if body_parts.size() > 0 else null
 	if objective_node and hips_body:
 		var local_target_pos = hips_body.global_transform.inverse() * objective_node.global_position
-		obs.append(local_target_pos.x)
-		obs.append(local_target_pos.y)
-		obs.append(-local_target_pos.z) # Inverted for Z alignment
+		obs.append(local_target_pos.x / OBS_TARGET_SCALE)
+		obs.append(local_target_pos.y / OBS_TARGET_SCALE)
+		obs.append(-local_target_pos.z / OBS_TARGET_SCALE) # Inverted for Z alignment
 	else:
 		obs.append(0.0)
 		obs.append(0.0)
@@ -485,12 +512,19 @@ func _apply_movement(forward_action: float, upward_action: float) -> void:
 func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
 	if other_body.name == "Floor" or other_body is StaticBody3D:
 		var part_idx = body_parts.find(part)
-		
-		# 0: Hips, 1: Chest, 2: Spine, 3: Head
+		# 6: FootL, 9: FootR — pés nunca matam nem punem.
+		if part_idx == 6 or part_idx == 9:
+			contact_flags["FootL" if part_idx == 6 else "FootR"] = true
+			return
+		# 0-3: Hips/Chest/Spine/Head — torso sempre mata (fail-safe físico).
 		if part_idx >= 0 and part_idx <= 3:
-			# Only critical parts cause reset
-			reward -= 1.0
 			done = true
+			contact_flags["TORSO"] = true
+		elif part_idx >= 0:
+			# Membros: NÃO matam, NÃO punem em B3. Só registram p/ o sensor.
+			var pn = body_parts[part_idx].name
+			contact_flags[pn] = true
+			_limb_contact = true
 
 
 func get_reward() -> float:
@@ -502,51 +536,48 @@ func get_reward() -> float:
 		
 	var hips_body = body_parts[0]
 	var head_body = body_parts[3]
-	var foot_l = body_parts[6] if body_parts.size() > 6 else null
-	var foot_r = body_parts[9] if body_parts.size() > 9 else null
-	
+
 	if not hips_body or not head_body:
 		return step_reward
-	
-	# Distance progress reward
+
+	# 1. VIVO: bônus por cada step sem morrer — o principal sinal de "não caia".
+	# Como a morte encerra o episódio, sobreviver mais = mais bônus acumulado.
+	step_reward += alive_bonus
+
+	# 2. POSTURA: tronco ereto (neutro quanto ao jeito de andar).
+	var chest_body = body_parts[1] if body_parts.size() > 1 else null
+	if chest_body:
+		var chest_up = chest_body.global_transform.basis.y.normalized()
+		step_reward += (chest_up.dot(Vector3.UP) - 1.0) * posture_reward_scale * 2.0
+
+	# 3. PROGRESSO até o alvo (vale para QUALQUER estilo de locomoção — sem punir o jeito).
 	if objective_node:
 		var current_distance = hips_body.global_position.distance_to(objective_node.global_position)
 		var distance_delta = previous_distance_to_objective - current_distance
 		step_reward += distance_delta * progress_reward_scale
 		previous_distance_to_objective = current_distance
-		
+
 		if current_distance <= objective_reach_distance:
 			step_reward += objective_reward_val
 			# Goal reached!
-	
-	# Forward velocity reward
+
+	# 4. Velocidade p/ frente (neutra: só importa mover-se na direção certa).
 	var velocity = hips_body.linear_velocity
 	var forward_dir = ragdoll_root.global_basis.z.normalized()
 	var forward_velocity = velocity.dot(forward_dir)
 	step_reward += clamp(forward_velocity * 0.1, 0.0, 1.0)
-	
-	# Heading alignment reward (encourages hips to face forward)
-	var hips_forward = hips_body.global_transform.basis.z.normalized()
-	var alignment = hips_forward.dot(forward_dir) # 1.0 if facing target, -1.0 if facing backward
-	step_reward += (alignment - 1.0) * 0.05 # Penalizes turning away from target
-	
-	# Spinning penalty (discourages rotating like a top around Y-axis)
-	step_reward -= abs(hips_body.angular_velocity.y) * 0.02
-	
-	# Stand penalty if not moving
-	if velocity.length() < 0.1:
-		step_reward -= 0.01
-		
-	# Foot stepping reward (encourages walking)
-	if foot_l and foot_r:
-		if foot_l.global_position.y > 0.7 and foot_r.global_position.y < 0.5:
-			step_reward += 0.01
-		elif foot_r.global_position.y > 0.7 and foot_l.global_position.y < 0.5:
-			step_reward += 0.01
-			
-	# Penalty for falling
+
+	# 5. B3-CALIBRAÇÃO: sem penalidade. Registrar contatos neste step (só p/ nomeação).
+	var _limbs_now := 0
+	for i in range(4, body_parts.size()):
+		if contact_flags.has(body_parts[i].name):
+			_limbs_now += 1
+	_limb_count_last_step = _limbs_now
+	contact_flags.clear()
+
+	# 6. MORTE: penalidade e fim do episódio.
 	if is_done():
-		step_reward -= 1.0
+		step_reward -= death_penalty
 		
 	reward += step_reward
 	total_steps += 1
@@ -565,7 +596,7 @@ func is_done() -> bool:
 	# Reset if agent falls off the platform (floor surface is at Y = 0)
 	if hips_body.global_position.y < -1.0:
 		return true
-	
+
 	if objective_node:
 		var dist = hips_body.global_position.distance_to(objective_node.global_position)
 		if dist <= objective_reach_distance:
