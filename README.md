@@ -224,69 +224,78 @@ Para continuar refinando a partir do checkpoint salvo:
 
 ---
 
-## 7. Ablação Controlada: Residual (Unity) vs. Do Zero vs. Destilação (BC + PPO)
+## 7. Ablação Controlada (100% Pareada + Critic Warmup)
 
-Executada com [Training/train_ablation.py](Training/train_ablation.py) no **mesmo ambiente**
+Executada com [Training/train_ablation.py](Training/train_ablation.py) e
+[Training/train_residual_ppo.py](Training/train_residual_ppo.py) no **mesmo ambiente**
 (`Jolt Physics 200 Hz`, PD implícito 3×3, `243` obs, `39` ações, `20` workers paralelos).
 Todas as avaliações abaixo são determinísticas, standalone no Godot 4.5.2 Mono (**zero Python**,
-`10.000` physics ticks / `50 s` simulados, `NaN/Inf = 0` em todos os casos).
+`10.000` physics ticks / `50 s` simulados, `target_touches = 0` e `NaN/Inf = 0` em todos os casos).
 
-| Braço / Modelo | Ancoragem | Steps PPO | `mean_ep_len` | `best_ep_len` | `mean_hip_height` | `max_displacement` | `mean_speed` | `mean_ep_reward` |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **0. Unity puro** (`Walker.onnx`) | Unity congelado | 0 | 0.80 s | 0.94 s | 0.751 m | 0.40 m | 0.75 m/s | −0.71 |
-| **A1. Residual (500k)** | Unity + residual (`α=0.50`) | 500k* | 1.25 s | 1.67 s | 0.730 m | 0.51 m | 0.48 m/s | −0.37 |
-| **A2. Residual (3.5M)** | Unity + residual (`α=1.00`) | 3.5M | **2.94 s** | **3.04 s** | **0.775 m** | **2.62 m** | **0.98 m/s** | **+14.41** |
-| **B. Do zero** (`scratch_policy.onnx`) | **Rede livre** | 500k | 1.52 s | 1.70 s | `0.589 m` | 1.30 m | 0.92 m/s | +5.99 |
-| **C0. Só BC** (`free_distilled_bc.onnx`) | **Rede livre** (12k BC) | 0 | 2.38 s | 2.85 s | **0.777 m** | 2.19 m | 0.80 m/s | +5.99 |
-| **C1. BC + Free PPO** (`free_distilled_policy.onnx`) | **Rede livre** | 500k | 1.32 s | 1.59 s | 0.723 m | 0.97 m | 0.57 m/s | −0.36 |
+| Braço / Modelo | Ancoragem | Steps PPO | Configuração | `mean_ep_len` | `best_ep_len` | `mean_hip_height` | `max_displacement` | `mean_speed` | `mean_ep_reward` |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|
+| **0. Unity puro** (`Walker.onnx`) | Unity congelado | 0 | — | 0.80 s | 0.94 s | 0.751 m | 0.40 m | 0.75 m/s | −0.71 |
+| **A1'. Residual pareado** (`residual_paired_500k.onnx`) | Unity + residual | 500k | `α=1.0`, Estágio 2, `seed=42` | 1.14 s | 1.21 s | **0.734 m** | 0.63 m | 0.84 m/s | +4.17 |
+| **B. Do zero pareado** (`scratch_policy.onnx`) | **Rede livre** | 500k | livre, Estágio 2, `seed=42` | **1.52 s** | **1.70 s** | `0.589 m` | **1.30 m** | **0.92 m/s** | **+5.99** |
+| **A2. Residual longo** (`residual_delta.onnx`) | Unity + residual | 3.5M | `α=1.0`, 4 estágios | **2.94 s** | **3.04 s** | **0.775 m** | **2.62 m** | **0.98 m/s** | **+14.41** |
+| **C0. Só BC** (`free_distilled_bc.onnx`) | **Rede livre** | 0 | 12k amostras BC de `A2` | 2.38 s | 2.85 s | 0.777 m | 2.19 m | 0.80 m/s | +5.99 |
+| **C1. BC + PPO (frio)** (`free_distilled_policy.onnx`) | **Rede livre** | 500k | sem warmup, RMS móvel | 1.32 s | 1.59 s | 0.723 m | 0.97 m | 0.57 m/s | −0.36 |
+| **C2. BC + Warmup + PPO** (`free_distilled_warm_policy.onnx`) | **Rede livre** | 500k | **Critic warmup (12 upd) + RMS fixo** | **2.63 s** | **2.87 s** | **0.779 m** | **2.33 m** | **0.95 m/s** | **+12.47** |
 
-*\*Nota metodológica (confundidor explícito):* `A1` (`500k`) usou `residual_scale = 0.50` e
-o shaping do Estágio 1 (`alive_bonus = 0.25`, sem bônus explícito de `fwdVel`), enquanto `B`
-e `C1` usaram `residual_scale`/ação livre `1.0` e o shaping do Estágio 2 (`+0.50 * fwdVel`).
-
-### Três conclusões comprovadas
-1. **A física/arquitetura nova foi o verdadeiro destravador:** diferente do projeto antigo
-   (66 torques brutos no Godot Physics 3D, preso em *knee-crawler*), **mesmo treinando do
-   zero (`B`)** o agente já atingiu **`1.52 s` / `1.30 m` em apenas `500k` steps**.
-2. **Partir da Unity preserva a postura humana ereta:** `B` (do zero) aprendeu a avançar
-   **agachado** (`hip_y = 0.589 m`, **14–19 cm mais baixo** que `A2` e `C0`, ambos com
-   `0.775–0.777 m`).
-3. **Esquecimento catastrófico por *critic cold-start* em `C1`:** a destilação BC sozinha
-   (`C0`, apenas 12k amostras, `mse = 0.00387`) já comprimiu `A2` em uma única rede livre
-   com **`2.38 s` / `2.19 m` / `0.777 m`**. Porém, ao iniciar o PPO livre com a função valor
-   aleatória (`critic` frio), as primeiras atualizações destruíram a política (`2.38 s → 0.95 s`),
-   e com `lr = 1e-4` ela só recuperou até `1.32 s` em `500k` steps. A correção correta é
-   **pré-aquecer o Critic com o Actor congelado** antes de descongelar o Actor.
+### Quatro conclusões comprovadas (sem confundidores)
+1. **Comparação 100% pareada em `500k` (`A1'` vs. `B`, mesmo shaping/hiperparâmetros/seed):**
+   `B` (do zero) atingiu maior duração e distância (`1.52 s / 1.30 m` vs. `1.14 s / 0.63 m`),
+   **mas aprendeu agachado** (`0.589 m` — **14,5 cm mais baixo** que `A1'` em `0.734 m`).
+   Ou seja, a física nova (**Jolt 200 Hz + PD implícito 3×3**) permite aprender do zero,
+   enquanto a política da Unity preserva **postura humana ereta**.
+2. **Descoberta do bug duplo em `C1` e validação da correção em `C2`:** em `C1`, o Critic
+   aleatório **e** o `RunningMeanStd` movendo durante os rollouts (*covariate shift*)
+   destruíram a política BC mesmo com o Actor congelado (`1.24 s → 0.91 s` com `kl = 0.0000`).
+   Em `C2`, congelar `RunningMeanStd` + pré-aquecer o Critic por 12 updates + `log_std = -1.8`
+   **dobrou** a duração (`1.32 s → 2.63 s`), aumentou **2,4×** a distância (`0.97 m → 2.33 m`)
+   e atingiu a **maior postura ereta de todos os modelos (`0.779 m`)** em **uma única rede livre**
+   (sem `Walker.onnx` em runtime).
+3. **Melhor modelo absoluto atual:** `A2` (`3.5M` residual) ainda lidera em duração
+   (`2.94 s`, melhor `3.04 s`) e deslocamento (`2.62 m`), seguido de perto por `C2`
+   (`2.63 s`, melhor `2.87 s`, `2.33 m`, `0.779 m` — com apenas `500k` steps livres).
+4. **Limitação honesta:** nenhum modelo percorreu ainda os `12 m` até tocar o alvo
+   (`target_touches = 0` em todas as avaliações).
 
 Logs completos:
-- [Training/training_log.csv](Training/training_log.csv) (Braço A)
-- [Training/ablation_scratch_log.csv](Training/ablation_scratch_log.csv) (Braço B)
-- [Training/ablation_distilled_log.csv](Training/ablation_distilled_log.csv) (Braço C)
+- [Training/training_log.csv](Training/training_log.csv) (Braço A2)
+- [Training/ablation_a1_paired_log.csv](Training/ablation_a1_paired_log.csv) (Braço A1' pareado)
+- [Training/ablation_scratch_log.csv](Training/ablation_scratch_log.csv) (Braço B do zero)
+- [Training/ablation_distilled_log.csv](Training/ablation_distilled_log.csv) (Braço C1 frio)
+- [Training/ablation_c2_warm_log.csv](Training/ablation_c2_warm_log.csv) (Braço C2 com warmup)
 
 ---
 
 ## 8. Como Compilar, Executar e Validar
 
 ```powershell
-# 1. Compilar o projeto C# (restaura Microsoft.ML.OnnxRuntime 1.19.2)
+# 1. Dependências Python (opcional, apenas para treino e verificação)
+pip install -r Training/requirements.txt
+
+# 2. Compilar o projeto C# (restaura Microsoft.ML.OnnxRuntime 1.19.2)
 dotnet build "GodotWalkerUnityTransfer.csproj"
 
-# 2. Abrir no Godot 4.5.2 Mono — Melhor modelo (A2: Unity + Residual 3.5M)
+# 3. Abrir no Godot 4.5.2 Mono — Melhor modelo (A2: Unity + Residual 3.5M)
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "."
 
-# 2b. Comparar com Unity puro (sem residual)
+# 3b. Comparar com Unity puro, A1' pareado, B (do zero) ou C2 (rede livre destilada + warmup)
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --no-residual
-
-# 2c. Comparar com Braço B (PPO do zero, agachado) ou C0 (BC livre, ereto)
+& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --residual-onnx "res://models/residual_paired_500k.onnx"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/scratch_policy.onnx"
-& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/free_distilled_bc.onnx"
+& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/free_distilled_warm_policy.onnx"
 
-# 3. Rodar diagnóstico headless
+# 4. Rodar diagnóstico headless
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe" `
   --headless --path "." -- --diagnostic --steps 10000
 
-# 4. Validar contrato ONNX e matemática de reflexão Unity <-> Godot
+# 5. Validar contrato ONNX e matemática de reflexão Unity <-> Godot
 python Tests/verify_unity_onnx.py
 ```
+
+*(Os scripts de treino aceitam `--godot <caminho>` ou a variável de ambiente `GODOT_EXE`.)*
 
 *(O projeto antigo em `../godot-walker/` e todos os seus checkpoints/logs foram mantidos intactos.)*

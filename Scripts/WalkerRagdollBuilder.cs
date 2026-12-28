@@ -296,6 +296,23 @@ public static class WalkerRagdollBuilder
                 };
                 rb.AddChild(visor);
             }
+            // Visual joint caps (non-colliding) for cleaner humanoid silhouette
+            else if (spec.Name == "shinL" || spec.Name == "shinR" || spec.Name == "lower_arm_L" || spec.Name == "lower_arm_R")
+            {
+                var cap = new MeshInstance3D
+                {
+                    Name = spec.Name + "_jointcap",
+                    Mesh = new SphereMesh { Radius = spec.Radius * 1.12f, Height = spec.Radius * 2.24f },
+                    Position = UnityConversion.FlipZ(spec.UnityAnchor),
+                    MaterialOverride = new StandardMaterial3D
+                    {
+                        AlbedoColor = new Color(0.14f, 0.18f, 0.24f),
+                        Roughness = 0.45f,
+                        Metallic = 0.35f
+                    }
+                };
+                rb.AddChild(cap);
+            }
 
             root.AddChild(rb);
 

@@ -15,6 +15,8 @@ import copy
 import csv
 import math
 import os
+import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -32,7 +34,22 @@ SEND_FLOATS = OBS_SIZE + ACT_SIZE + 4  # obs + base_act + rew + done + hip_y + f
 SEND_BYTES = SEND_FLOATS * 4
 RECV_BYTES = ACT_SIZE * 4
 
-GODOT_EXE = r"D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe"
+DEFAULT_GODOT_EXE = r"D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe"
+
+
+def resolve_godot_exe(cli_path: str = None) -> str:
+    if cli_path:
+        return cli_path
+    env = os.environ.get("GODOT_EXE")
+    if env:
+        return env
+    found = shutil.which("godot") or shutil.which("godot4")
+    if found:
+        return found
+    return DEFAULT_GODOT_EXE
+
+
+GODOT_EXE = resolve_godot_exe()
 PROJECT_DIR = str(Path(__file__).resolve().parents[1])
 
 
@@ -227,8 +244,16 @@ def main():
     ap.add_argument("--residual-scale", type=float, default=0.50)
     ap.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
     ap.add_argument("--save-every", type=int, default=10, help="Save latest_residual.pt every N updates")
+    ap.add_argument("--godot", type=str, default=None, help="Path to Godot 4.5+ Mono console executable (or set GODOT_EXE env var)")
     ap.add_argument("--out-onnx", type=str, default=str(Path(PROJECT_DIR) / "models" / "residual_delta.onnx"))
+    ap.add_argument("--log-csv", type=str, default=None, help="Optional custom CSV log path")
+    ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+
+    global GODOT_EXE
+    GODOT_EXE = resolve_godot_exe(args.godot)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[train] Device: {device} | total_steps={args.total_steps} | workers={args.workers} | residual_scale={args.residual_scale} | lr={args.lr}")
@@ -258,7 +283,7 @@ def main():
         total_steps = int(ckpt.get("total_steps", 0))
         print(f"[train] RESUMED from {args.resume}: total_steps={total_steps} best_ep_len={best_ep_len:.2f} ({best_ep_len*0.1:.2f}s)")
 
-    csv_path = out_dir / "training_log.csv"
+    csv_path = Path(args.log_csv) if args.log_csv else (out_dir / "training_log.csv")
     write_header = not (args.resume and csv_path.exists())
     csv_file = open(csv_path, "a" if not write_header else "w", newline="")
     csv_writer = csv.writer(csv_file)

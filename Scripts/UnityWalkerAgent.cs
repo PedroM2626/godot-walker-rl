@@ -165,6 +165,11 @@ public partial class UnityWalkerAgent : Node3D
                 ResidualOnnxPath = args[i + 1];
                 _directPolicyMode = true;
             }
+            else if (args[i] == "--residual-onnx" && i + 1 < args.Length)
+            {
+                ResidualOnnxPath = args[i + 1];
+                _directPolicyMode = false;
+            }
             else if (args[i] == "--port" && i + 1 < args.Length && int.TryParse(args[i + 1], out int p))
                 _trainPort = p;
             else if (args[i] == "--time-scale" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ts))

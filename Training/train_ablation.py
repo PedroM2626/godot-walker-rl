@@ -12,6 +12,8 @@ import argparse
 import copy
 import csv
 import math
+import os
+import shutil
 import socket
 import subprocess
 import time
@@ -27,7 +29,22 @@ ACT_SIZE = 39
 SEND_FLOATS = OBS_SIZE + ACT_SIZE + 4
 SEND_BYTES = SEND_FLOATS * 4
 
-GODOT_EXE = r"D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe"
+DEFAULT_GODOT_EXE = r"D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe"
+
+
+def resolve_godot_exe(cli_path: str = None) -> str:
+    if cli_path:
+        return cli_path
+    env = os.environ.get("GODOT_EXE")
+    if env:
+        return env
+    found = shutil.which("godot") or shutil.which("godot4")
+    if found:
+        return found
+    return DEFAULT_GODOT_EXE
+
+
+GODOT_EXE = resolve_godot_exe()
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -270,8 +287,16 @@ def main():
     ap.add_argument("--ent-coef", type=float, default=0.0005)
     ap.add_argument("--act-l2", type=float, default=0.0005)
     ap.add_argument("--bc-samples", type=int, default=12000)
+    ap.add_argument("--critic-warmup-updates", type=int, default=0, help="Updates with Actor frozen to warm up Critic V(s) before freeing Actor")
+    ap.add_argument("--out-onnx", type=str, default=None, help="Optional custom output ONNX path")
+    ap.add_argument("--log-csv", type=str, default=None, help="Optional custom CSV log path")
+    ap.add_argument("--ckpt-name", type=str, default=None, help="Optional custom checkpoint filename in Training/")
+    ap.add_argument("--godot", type=str, default=None, help="Path to Godot 4.5+ Mono console executable (or set GODOT_EXE env var)")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+
+    global GODOT_EXE
+    GODOT_EXE = resolve_godot_exe(args.godot)
 
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -285,16 +310,17 @@ def main():
         collect_teacher_bc_and_train(policy, rms, device, args.port + 100, args.bc_samples)
         # Tighter initial exploration around distilled 3.5M gait
         with torch.no_grad():
-            policy.log_std.fill_(-1.4)
-        out_onnx = PROJECT_DIR / "models" / "free_distilled_policy.onnx"
-        log_csv = PROJECT_DIR / "Training" / "ablation_distilled_log.csv"
-        ckpt_name = "best_distilled.pt"
+            policy.log_std.fill_(-1.8)
+        out_onnx = Path(args.out_onnx) if args.out_onnx else (PROJECT_DIR / "models" / "free_distilled_policy.onnx")
+        log_csv = Path(args.log_csv) if args.log_csv else (PROJECT_DIR / "Training" / "ablation_distilled_log.csv")
+        ckpt_name = args.ckpt_name or "best_distilled.pt"
     else:
-        out_onnx = PROJECT_DIR / "models" / "scratch_policy.onnx"
-        log_csv = PROJECT_DIR / "Training" / "ablation_scratch_log.csv"
-        ckpt_name = "best_scratch.pt"
+        out_onnx = Path(args.out_onnx) if args.out_onnx else (PROJECT_DIR / "models" / "scratch_policy.onnx")
+        log_csv = Path(args.log_csv) if args.log_csv else (PROJECT_DIR / "Training" / "ablation_scratch_log.csv")
+        ckpt_name = args.ckpt_name or "best_scratch.pt"
 
-    optimizer = optim.Adam(policy.parameters(), lr=args.lr, eps=1e-5)
+    actor_optimizer = optim.Adam(list(policy.actor.parameters()) + [policy.log_std], lr=args.lr, eps=1e-5)
+    critic_optimizer = optim.Adam(policy.critic.parameters(), lr=max(args.lr * 3.0, 3e-4), eps=1e-5)
     log_csv.parent.mkdir(parents=True, exist_ok=True)
     csv_f = open(log_csv, "w", newline="")
     writer = csv.writer(csv_f)
@@ -356,7 +382,9 @@ def main():
                         nxt[i] = read_packet(c)[0]
                     else:
                         nxt[i] = obs
-                rms.update(nxt)
+                # Keep BC observation normalization frozen in distill mode (prevents covariate shift!)
+                if args.mode != "distill":
+                    rms.update(nxt)
                 cur_obs = nxt
                 total_steps += W
 
@@ -381,22 +409,33 @@ def main():
             N = f_obs.shape[0]
             inds = np.arange(N)
             kls = []
+            is_warmup = update <= args.critic_warmup_updates
             for _ in range(args.epochs):
                 np.random.shuffle(inds)
                 for s in range(0, N, args.minibatch):
                     mb = inds[s:s + args.minibatch]
                     _, nlp, ent, nv_pred = policy.get_action_and_value(f_obs[mb], f_act[mb])
-                    lr_t = nlp - f_lp[mb]
-                    ratio = torch.exp(lr_t.clamp(-10, 10))
-                    with torch.no_grad():
-                        kls.append(((ratio - 1) - lr_t).mean().item())
-                    pg1 = -f_adv[mb] * ratio
-                    pg2 = -f_adv[mb] * torch.clamp(ratio, 1 - args.clip, 1 + args.clip)
-                    loss = torch.max(pg1, pg2).mean() + 0.5 * 0.5 * ((nv_pred - f_ret[mb]) ** 2).mean() - args.ent_coef * ent.mean()
-                    optimizer.zero_grad()
-                    loss.backward()
-                    nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
-                    optimizer.step()
+                    v_loss = 0.5 * ((nv_pred - f_ret[mb]) ** 2).mean()
+                    if is_warmup:
+                        critic_optimizer.zero_grad()
+                        v_loss.backward()
+                        nn.utils.clip_grad_norm_(policy.critic.parameters(), 0.5)
+                        critic_optimizer.step()
+                    else:
+                        lr_t = nlp - f_lp[mb]
+                        ratio = torch.exp(lr_t.clamp(-10, 10))
+                        with torch.no_grad():
+                            kls.append(((ratio - 1) - lr_t).mean().item())
+                        pg1 = -f_adv[mb] * ratio
+                        pg2 = -f_adv[mb] * torch.clamp(ratio, 1 - args.clip, 1 + args.clip)
+                        pg_loss = torch.max(pg1, pg2).mean() - args.ent_coef * ent.mean()
+                        actor_optimizer.zero_grad()
+                        critic_optimizer.zero_grad()
+                        (pg_loss + 0.5 * v_loss).backward()
+                        nn.utils.clip_grad_norm_(policy.actor.parameters(), 0.5)
+                        nn.utils.clip_grad_norm_(policy.critic.parameters(), 0.5)
+                        actor_optimizer.step()
+                        critic_optimizer.step()
 
             ml = float(np.mean(recent_lens[-50:])) if recent_lens else 0.0
             mr = float(np.mean(recent_rews[-50:])) if recent_rews else 0.0
@@ -406,11 +445,12 @@ def main():
             kl = float(np.mean(kls)) if kls else 0.0
             sd = float(torch.exp(policy.log_std).mean().item())
             el = time.time() - t0
-            print(f"[{args.mode} upd {update:03d} | {total_steps:6d}] ep_len={ml:5.1f} ({ml*0.1:4.2f}s) rew={mr:+6.2f} hip_y={mh:.3f}m fwd_v={mv:+.2f}m/s kl={kl:.4f} std={sd:.3f} t={el:5.0f}s", flush=True)
+            tag = " [WARM]" if is_warmup else ""
+            print(f"[{args.mode}{tag} upd {update:03d} | {total_steps:6d}] ep_len={ml:5.1f} ({ml*0.1:4.2f}s) rew={mr:+6.2f} hip_y={mh:.3f}m fwd_v={mv:+.2f}m/s kl={kl:.4f} std={sd:.3f} t={el:5.0f}s", flush=True)
             writer.writerow([update, total_steps, f"{ml:.2f}", f"{ml*0.1:.3f}", f"{best_ep_len:.2f}", f"{mr:.3f}", f"{mh:.4f}", f"{mv:.4f}", f"{kl:.5f}", f"{sd:.4f}", f"{el:.1f}"])
             csv_f.flush()
 
-            if ml > best_ep_len and len(recent_lens) >= 10:
+            if not is_warmup and ml > best_ep_len and len(recent_lens) >= 10:
                 best_ep_len = ml
                 torch.save({"state_dict": policy.state_dict(), "obs_mean": rms.mean, "obs_var": rms.var, "best_ep_len": best_ep_len, "total_steps": total_steps}, PROJECT_DIR / "Training" / ckpt_name)
                 export_onnx(policy, rms, out_onnx)
