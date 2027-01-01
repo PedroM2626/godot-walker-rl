@@ -5,6 +5,10 @@ Supports two direct-policy (NO frozen Unity anchor) experimental arms:
   2. --mode distill : Behavioral Cloning from our best 3.5M (Unity + Residual) teacher,
                       followed by unconstrained free PPO fine-tuning.
 
+Either arm can be continued with --resume <checkpoint.pt> (skips BC; --total-steps is the
+cumulative target). Outputs then default to <checkpoint>_resumed.*, so the original
+ablation artifacts are not overwritten.
+
 Both arms use the EXACT same environment, physics, reward, network size, and PPO budget
 for a fair, scientifically rigorous comparison against the Residual PPO baseline.
 """
@@ -271,13 +275,25 @@ def collect_teacher_bc_and_train(policy: ActorCritic, rms: RunningMeanStd, devic
     export_onnx(policy, rms, bc_onnx)
 
 
+def load_checkpoint(path: Path, policy: ActorCritic, rms: RunningMeanStd, device) -> dict:
+    ckpt = torch.load(path, map_location=device, weights_only=False)
+    if "obs_mean" not in ckpt or ckpt["state_dict"]["actor.4.weight"].shape[0] != ACT_SIZE:
+        raise ValueError(f"{path} is not a train_ablation.py checkpoint")
+    policy.load_state_dict(ckpt["state_dict"])
+    rms.mean = np.asarray(ckpt["obs_mean"], dtype=np.float64)
+    rms.var = np.asarray(ckpt["obs_var"], dtype=np.float64)
+    # Older checkpoints did not store the count: one observation per env step is a close estimate
+    rms.count = float(ckpt.get("obs_count", max(ckpt.get("total_steps", 0), 1)))
+    return ckpt
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["scratch", "distill"], required=True)
     ap.add_argument("--workers", type=int, default=20)
     ap.add_argument("--port", type=int, default=11040)
     ap.add_argument("--steps-per-worker", type=int, default=256)
-    ap.add_argument("--total-steps", type=int, default=500000)
+    ap.add_argument("--total-steps", type=int, default=500000, help="Cumulative step target (includes steps already in a --resume checkpoint)")
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatch", type=int, default=512)
@@ -288,12 +304,15 @@ def main():
     ap.add_argument("--act-l2", type=float, default=0.0005)
     ap.add_argument("--bc-samples", type=int, default=12000)
     ap.add_argument("--critic-warmup-updates", type=int, default=0, help="Updates with Actor frozen to warm up Critic V(s) before freeing Actor")
+    ap.add_argument("--resume", type=str, default=None, help="Checkpoint .pt (from this script) to continue; use the same --mode it was trained with")
     ap.add_argument("--out-onnx", type=str, default=None, help="Optional custom output ONNX path")
     ap.add_argument("--log-csv", type=str, default=None, help="Optional custom CSV log path")
     ap.add_argument("--ckpt-name", type=str, default=None, help="Optional custom checkpoint filename in Training/")
     ap.add_argument("--godot", type=str, default=None, help="Path to Godot 4.5+ Mono console executable (or set GODOT_EXE env var)")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    if args.resume and not Path(args.resume).is_file():
+        ap.error(f"--resume checkpoint not found: {args.resume}")
 
     global GODOT_EXE
     GODOT_EXE = resolve_godot_exe(args.godot)
@@ -306,7 +325,17 @@ def main():
     policy = ActorCritic().to(device)
     rms = RunningMeanStd((OBS_SIZE,))
 
-    if args.mode == "distill":
+    ckpt = None
+    if args.resume:
+        resume_path = Path(args.resume)
+        ckpt = load_checkpoint(resume_path, policy, rms, device)
+        if int(ckpt.get("total_steps", 0)) >= args.total_steps:
+            ap.error(f"checkpoint already has {ckpt['total_steps']} steps; --total-steps must be larger")
+        stem = resume_path.stem if resume_path.stem.endswith("_resumed") else f"{resume_path.stem}_resumed"
+        out_onnx = Path(args.out_onnx) if args.out_onnx else (PROJECT_DIR / "models" / f"{stem}.onnx")
+        log_csv = Path(args.log_csv) if args.log_csv else (PROJECT_DIR / "Training" / f"{stem}_log.csv")
+        ckpt_name = args.ckpt_name or f"{stem}.pt"
+    elif args.mode == "distill":
         collect_teacher_bc_and_train(policy, rms, device, args.port + 100, args.bc_samples)
         # Tighter initial exploration around distilled 3.5M gait
         with torch.no_grad():
@@ -321,10 +350,25 @@ def main():
 
     actor_optimizer = optim.Adam(list(policy.actor.parameters()) + [policy.log_std], lr=args.lr, eps=1e-5)
     critic_optimizer = optim.Adam(policy.critic.parameters(), lr=max(args.lr * 3.0, 3e-4), eps=1e-5)
+    if ckpt is not None:
+        if "actor_optimizer" in ckpt:
+            actor_optimizer.load_state_dict(ckpt["actor_optimizer"])
+            critic_optimizer.load_state_dict(ckpt["critic_optimizer"])
+            # Keep the learning rate requested on the command line
+            for g in actor_optimizer.param_groups:
+                g["lr"] = args.lr
+            for g in critic_optimizer.param_groups:
+                g["lr"] = max(args.lr * 3.0, 3e-4)
+        else:
+            print("[ablation] Checkpoint has no optimizer state: Adam moments start from zero", flush=True)
+        print(f"[ablation] RESUMED from {args.resume}: total_steps={ckpt.get('total_steps', 0)} best_ep_len={ckpt.get('best_ep_len', 0.0):.2f}", flush=True)
+
     log_csv.parent.mkdir(parents=True, exist_ok=True)
-    csv_f = open(log_csv, "w", newline="")
+    append_log = ckpt is not None and log_csv.exists() and log_csv.stat().st_size > 0
+    csv_f = open(log_csv, "a" if append_log else "w", newline="")
     writer = csv.writer(csv_f)
-    writer.writerow(["update", "total_steps", "mean_ep_len", "mean_ep_sec", "best_ep_len", "mean_ep_rew", "mean_hip_y", "mean_fwd_vel", "kl", "std", "elapsed_s"])
+    if not append_log:
+        writer.writerow(["update", "total_steps", "mean_ep_len", "mean_ep_sec", "best_ep_len", "mean_ep_rew", "mean_hip_y", "mean_fwd_vel", "kl", "std", "elapsed_s"])
 
     procs, conns = launch_workers(args.workers, args.port, direct_policy=True)
     try:
@@ -338,8 +382,8 @@ def main():
         ep_lens = np.zeros(W, dtype=np.int32)
         ep_rews = np.zeros(W, dtype=np.float32)
         recent_lens, recent_rews, hip_buf, vel_buf = [], [], [], []
-        best_ep_len = 0.0
-        total_steps = 0
+        best_ep_len = float(ckpt.get("best_ep_len", 0.0)) if ckpt else 0.0
+        total_steps = int(ckpt.get("total_steps", 0)) if ckpt else 0
         update = 0
         t0 = time.time()
 
@@ -452,7 +496,9 @@ def main():
 
             if not is_warmup and ml > best_ep_len and len(recent_lens) >= 10:
                 best_ep_len = ml
-                torch.save({"state_dict": policy.state_dict(), "obs_mean": rms.mean, "obs_var": rms.var, "best_ep_len": best_ep_len, "total_steps": total_steps}, PROJECT_DIR / "Training" / ckpt_name)
+                torch.save({"state_dict": policy.state_dict(), "obs_mean": rms.mean, "obs_var": rms.var, "obs_count": rms.count,
+                            "actor_optimizer": actor_optimizer.state_dict(), "critic_optimizer": critic_optimizer.state_dict(),
+                            "best_ep_len": best_ep_len, "total_steps": total_steps}, PROJECT_DIR / "Training" / ckpt_name)
                 export_onnx(policy, rms, out_onnx)
 
         print(f"[ablation {args.mode}] DONE in {time.time() - t0:.1f}s | best_ep_len={best_ep_len:.2f} ({best_ep_len*0.1:.2f}s)", flush=True)
