@@ -21,9 +21,8 @@ natively via **Microsoft.ML.OnnxRuntime**.
 
 ![Same Walker.onnx with zero training: the Implicit drive falls repeatedly, the native Jolt drive walks to its targets](docs/native_drive_comparison.gif)
 
-*Same untrained-in-Godot `Walker.onnx` on both sides, 16 s in real time. Left: original defaults.
-Right: `--drive native --unity-scene --target-speed 3 --target-radius 6`, a take with no falls;
-on average it falls about every 17 s at this speed (12 m radius).*
+*The same `Walker.onnx`, never trained in Godot, on both sides; 18 s in real time. Left: original
+defaults. Right: `--drive native --unity-scene`, which fell once in 105 simulated minutes.*
 
 ---
 
@@ -183,14 +182,15 @@ and solver differences between **Unity PhysX** and **Jolt Physics**.
 ### 5.1 Native Drive: `Walker.onnx` Walks With Zero Training
 
 `--drive native` replaces the custom torque solver with Jolt's own joint springs, solved
-together with the other joints and the contacts. Measured with `--drive native --unity-scene`,
-12 m target radius, 6 runs of 70 s simulated per row (the first row is a single 50 s run):
+together with the other joints and the contacts. `--unity-scene` reproduces Unity's Walker scene
+and adds a limit on how fast the requested direction turns. Simulated time, deterministic policy:
 
-| Setup | Target speed | Mean time between falls | Best episode | Targets touched |
-|---|---:|---:|---:|---:|
-| `Implicit` (original) | 10 | 0.8 s | 1.0 s | 0 |
-| `Native` + `--unity-scene` | 5 | 12.4 s | 25.0 s | 51 in 420 s |
-| `Native` + `--unity-scene` | 3 | **16.8 s** | **29.8 s** | 41 in 420 s |
+| Setup | Requested speed | Turn limit | Simulated time | Falls | Mean time between falls | Targets touched |
+|---|---:|---:|---:|---:|---:|---:|
+| `Implicit` (original) | 10 | none | 100 s | 123 | 0.8 s | 0 |
+| `Native` + Unity scene | 3 | none | 1,600 s | 68 | 24 s | 286 |
+| `Native` + Unity scene | 3 | 45°/s | 5,500 s | 16 | 344 s | 570 |
+| **`Native` + Unity scene (default)** | **2** | **45°/s** | **6,300 s** | **1** | **> 1 h** | **578** |
 
 What was wrong, by measured impact:
 
@@ -206,17 +206,37 @@ What was wrong, by measured impact:
    contact after a reset, extra default damping, and scene settings (`Walker.unity` uses gravity
    ×1.5 and 75 Hz, i.e. 15 decisions/s, not 10).
 
+#### Why it still fell every 12–17 s, and the fix
+
+Of 154 logged falls, 153 came after a target was touched and moved, mostly within 4 s and when
+the new target required a turn above 90°. It practically never fell while walking straight.
+
+- **Foot friction:** PhysX's default patch friction can apply the full normal force at two anchors,
+  so Unity's 0.6 can act like 1.2. Using 1.2 raised the time between falls from 14.1 s to 23.7 s
+  (about 1,250 s simulated each); higher values gave no further gain.
+- **Target placement:** Unity's `Platform.prefab` spawns a 0.25 m cube anywhere within 9 m. The port
+  used a 0.6 m sphere on a fixed 12 m ring.
+- **Turn limit (an addition, not in Unity):** the requested direction now rotates at up to 45°/s
+  instead of jumping to the new target. This is what removes nearly all remaining falls. The network
+  and its weights are unchanged. The cost is a slower approach to each target.
+
+Tested and rejected: self-collision (enabled in Unity, but no better here), 75, 150 and 450 Hz
+physics, sampled instead of deterministic actions, and flipped joint axes. Halving or doubling the
+drive gains made it fall about four times more often, which supports the 57.3 factor.
+
 Options added for this mode:
 
 | Option | Effect |
 |---|---|
 | `--drive native` / `--drive implicit` | Selects the joint drive (default `implicit`). `native` also turns the residual model off |
-| `--unity-scene` | Gravity ×1.5, 225 Hz with 15 decisions/s, target speed 5, target height 0.2 m |
+| `--unity-scene` | Gravity ×1.5, 225 Hz with 15 decisions/s, friction 1.2, Unity target cube and placement, speed 2, 45°/s turn limit |
 | `--target-speed <m/s>` | Requested walking speed; place it after `--unity-scene` |
-| `--target-radius <m>` | Distance at which targets appear (default 12) |
+| `--target-radius <m>` | Target spawn radius (9 with `--unity-scene`, otherwise 12); place it after `--unity-scene` |
+| `--turn-rate <deg/s>` | Turn limit; `0` turns instantly, as in Unity; place it after `--unity-scene` |
 
-Still open: the walker falls every 12–17 s on average, and there is no Unity recording to
-compare against, so how often the original falls is unknown.
+Still open: without the turn limit the walker falls on about a third of the turns above 120°, more
+often to one side. Whether the original does the same in Unity is unknown. Requesting more than
+3 m/s also makes it less stable.
 
 ---
 
@@ -351,7 +371,7 @@ dotnet build "GodotWalkerUnityTransfer.csproj"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/free_distilled_warm_policy.onnx"
 
 # 3c. Original Walker.onnx, zero training, native Jolt drive (Section 5.1)
-& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --drive native --unity-scene --target-speed 3
+& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --drive native --unity-scene
 
 # 4. Run headless diagnostic
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe" `

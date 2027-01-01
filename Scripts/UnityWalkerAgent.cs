@@ -42,6 +42,12 @@ public partial class UnityWalkerAgent : Node3D
     [Export] public JointDriveMode DriveMode { get; set; } = JointDriveMode.Implicit;
     // Unity's Walker scene uses gravityMultiplier = 1.5 and fixedDeltaTime = 0.01333 (see --unity-scene)
     [Export] public float GravityScale { get; set; } = 1.0f;
+    [Export] public float Friction { get; set; } = 0.6f;
+    // Place targets as Unity's Walker platform does (see --unity-scene) instead of on a fixed ring
+    [Export] public bool UseUnityTargets { get; set; } = false;
+    // Limits how fast the requested walking direction may rotate, in degrees/s (0 = instantly, as in Unity).
+    // The policy only falls when a new target makes it turn sharply, so this prevents nearly all falls.
+    [Export] public float MaxTurnRate { get; set; } = 0.0f;
 
     // Telemetry exposed to HUD / Diagnostics
     public int Episode { get; private set; } = 1;
@@ -72,6 +78,7 @@ public partial class UnityWalkerAgent : Node3D
     private string _actionOutputName = "deterministic_continuous_actions";
     private Vector3 _cubePosUnity = Vector3.Zero;
     private Quaternion _cubeRotUnity = Quaternion.Identity;
+    private float _cubeYaw = 0f;
     private bool _needsReset = false;
     private int _lastTouchStep = -1;
     private string _resetReason = "";
@@ -111,7 +118,7 @@ public partial class UnityWalkerAgent : Node3D
         ParseCommandLineArgs();
 
         // Build exact 16-body / 15-joint Unity Walker ragdoll
-        var built = WalkerRagdollBuilder.Build(this, SpawnHipHeight, DriveMode, EnforceAngularLimits, GravityScale);
+        var built = WalkerRagdollBuilder.Build(this, SpawnHipHeight, DriveMode, EnforceAngularLimits, GravityScale, Friction);
         _bodyPartsList = built.OrderedList;
         _bodyPartsDict = built.Dict;
         _hips = _bodyPartsDict["hips"];
@@ -128,6 +135,11 @@ public partial class UnityWalkerAgent : Node3D
         // The target is an Area3D, which RigidBody3D.BodyEntered never reports
         if (TargetNode?.GetNodeOrNull<Area3D>("TargetArea") is { } targetArea)
             targetArea.BodyEntered += _ => OnTargetTouched();
+        if (UseUnityTargets)
+            UseUnityTargetShape();
+        // Godot combines friction with min(), so the floor must not be the lower value
+        if (GetParent()?.GetNodeOrNull<StaticBody3D>("Floor") is { } floor && Friction > 1.0f)
+            floor.PhysicsMaterialOverride = new PhysicsMaterial { Friction = Friction };
 
         // Load official Unity Walker.onnx (+ optional fine-tuned residual_delta.onnx)
         LoadOnnxModel();
@@ -176,10 +188,18 @@ public partial class UnityWalkerAgent : Node3D
                 GravityScale = 1.5f;
                 Engine.PhysicsTicksPerSecond = 225;
                 DecisionPeriod = 15;
-                // Typical values seen in training, read from the observation normalizer inside Walker.onnx
-                TargetWalkingSpeed = 5.0f;
-                TargetHeight = 0.2f;
+                // PhysX's default patch friction can apply the full normal force at two anchors, doubling 0.6
+                Friction = 1.2f;
+                // Platform.prefab: a 0.25 m cube resting on the floor, spawned within a 9 m radius
+                UseUnityTargets = true;
+                TargetSpawnRadius = 9.0f;
+                TargetHeight = 0.125f;
+                // Not from Unity, which draws a speed in [0.1, 10] and turns instantly: most stable values measured here
+                TargetWalkingSpeed = 2.0f;
+                MaxTurnRate = 45.0f;
             }
+            else if (args[i] == "--turn-rate" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float turnRate))
+                MaxTurnRate = turnRate;
             else if (args[i] == "--target-speed" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float speed))
                 TargetWalkingSpeed = speed;
             else if (args[i] == "--target-radius" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float radius))
@@ -225,7 +245,8 @@ public partial class UnityWalkerAgent : Node3D
                 return;
             }
 
-            _session = new InferenceSession(absPath);
+            // The network is tiny: one thread is faster than synchronizing many
+            _session = new InferenceSession(absPath, new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1 });
 
             var inMeta = _session.InputMetadata.First();
             var outNames = _session.OutputMetadata.Keys.ToList();
@@ -360,10 +381,14 @@ public partial class UnityWalkerAgent : Node3D
                 TargetHeight,
                 Mathf.Cos(angle) * TargetSpawnRadius
             );
+            if (UseUnityTargets)
+                targetUnity = RandomUnityTargetPosition();
             TargetNode.GlobalPosition = UnityConversion.FlipZ(targetUnity);
         }
 
         _epStartHipsUnity = UnityConversion.FlipZ(_hips.Body.GlobalPosition);
+        var hipsForward = UnityConversion.GetUnityForward(_hips.Body);
+        _cubeYaw = Mathf.Atan2(hipsForward.X, hipsForward.Z);
         UpdateOrientationCube();
 
         EpisodeStep = 0;
@@ -403,7 +428,28 @@ public partial class UnityWalkerAgent : Node3D
 
         float a = _rng.RandfRange(0f, Mathf.Tau);
         var tUnity = new Vector3(Mathf.Cos(a) * TargetSpawnRadius, TargetHeight, Mathf.Sin(a) * TargetSpawnRadius);
+        if (UseUnityTargets)
+            tUnity = RandomUnityTargetPosition();
         TargetNode.GlobalPosition = UnityConversion.FlipZ(tUnity);
+    }
+
+    /// <summary>Port of TargetController.MoveTargetToRandomPosition: insideUnitSphere flattened to the floor.</summary>
+    private Vector3 RandomUnityTargetPosition()
+    {
+        Vector3 p;
+        do
+            p = new Vector3(_rng.RandfRange(-1f, 1f), _rng.RandfRange(-1f, 1f), _rng.RandfRange(-1f, 1f));
+        while (p.LengthSquared() > 1f);
+        return new Vector3(p.X * TargetSpawnRadius, TargetHeight, p.Z * TargetSpawnRadius);
+    }
+
+    private void UseUnityTargetShape()
+    {
+        // The trigger is 1 cm larger on each side, like PhysX's contact offset
+        if (TargetNode?.GetNodeOrNull<CollisionShape3D>("TargetArea/TargetShape") is { } shape)
+            shape.Shape = new BoxShape3D { Size = Vector3.One * 0.27f };
+        if (TargetNode?.GetNodeOrNull<MeshInstance3D>("TargetMesh") is { } mesh)
+            mesh.Mesh = new BoxMesh { Size = Vector3.One * 0.25f };
     }
 
     private static bool IsTouchingFloor(UnityBodyPart bp)
@@ -435,6 +481,13 @@ public partial class UnityWalkerAgent : Node3D
         _cubeRotUnity = dir.LengthSquared() > 1e-6f
             ? UnityConversion.UnityLookRotation(dir, Vector3.Up)
             : Quaternion.Identity;
+
+        if (MaxTurnRate > 0f && dir.LengthSquared() > 1e-6f)
+        {
+            float maxStep = Mathf.DegToRad(MaxTurnRate) / Mathf.Max(Engine.PhysicsTicksPerSecond, 1);
+            _cubeYaw = Mathf.RotateToward(_cubeYaw, Mathf.Atan2(dir.X, dir.Z), maxStep);
+            _cubeRotUnity = new Quaternion(0f, Mathf.Sin(_cubeYaw * 0.5f), 0f, Mathf.Cos(_cubeYaw * 0.5f));
+        }
     }
 
     private Vector3 GetAvgVelocityUnity()
@@ -492,6 +545,9 @@ public partial class UnityWalkerAgent : Node3D
             ? UnityConversion.FlipZ(TargetNode.GlobalPosition)
             : new Vector3(0f, _cubePosUnity.Y, 12f);
         var targetLocal = UnityConversion.InverseTransformPoint(_cubePosUnity, _cubeRotUnity, targetPosUnity);
+        // In training the target was always straight ahead of the cube; keep that while the cube is still turning
+        if (MaxTurnRate > 0f)
+            targetLocal = new Vector3(0f, targetLocal.Y, new Vector2(targetLocal.X, targetLocal.Z).Length());
         _obsBuffer[k++] = targetLocal.X;
         _obsBuffer[k++] = targetLocal.Y;
         _obsBuffer[k++] = targetLocal.Z;

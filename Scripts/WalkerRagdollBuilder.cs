@@ -223,7 +223,8 @@ public static class WalkerRagdollBuilder
         float spawnHipHeight = 0.85f,
         JointDriveMode driveMode = JointDriveMode.Implicit,
         bool nativeAngularLimits = false,
-        float gravityScale = 1f)
+        float gravityScale = 1f,
+        float friction = 0.6f)
     {
         var dict = new Dictionary<string, UnityBodyPart>();
         var worldUnityPositions = new Dictionary<string, Vector3>();
@@ -252,7 +253,7 @@ public static class WalkerRagdollBuilder
                 MaxContactsReported = 4,
                 CollisionLayer = 2, // Isolated from self-collision
                 CollisionMask = 1,  // Collides with floor (layer 1)
-                PhysicsMaterialOverride = new PhysicsMaterial { Friction = 0.6f, Bounce = 0.0f },
+                PhysicsMaterialOverride = new PhysicsMaterial { Friction = friction, Bounce = 0.0f },
             };
 
             if (driveMode == JointDriveMode.Native)
