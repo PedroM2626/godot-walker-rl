@@ -91,6 +91,21 @@ public static class UnityConversion
     }
 
     /// <summary>
+    /// FromToRotation with Unity's sign. Unity extracts the quaternion from a matrix, so beyond 120 degrees the
+    /// largest of x, y, z is positive and w may be negative (checked against ExpertWalker.demo). The policy sees
+    /// the raw components, so the sign matters. The Implicit mode keeps the version its models were trained with.
+    /// </summary>
+    public static Quaternion FromToRotationUnitySign(Vector3 from, Vector3 to)
+    {
+        var q = FromToRotation(from, to);
+        if (q.W >= 0.5f)
+            return q;
+        float ax = Mathf.Abs(q.X), ay = Mathf.Abs(q.Y), az = Mathf.Abs(q.Z);
+        float largest = ax >= ay && ax >= az ? q.X : ay >= az ? q.Y : q.Z;
+        return largest < 0f ? -q : q;
+    }
+
+    /// <summary>
     /// Equivalent to Unity's Quaternion.LookRotation(forward, Vector3.up) in Unity space.
     /// Unity basis columns are: right = up x forward, up' = forward x right, fwd = forward.
     /// </summary>

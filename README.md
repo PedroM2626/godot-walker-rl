@@ -15,14 +15,14 @@ natively via **Microsoft.ML.OnnxRuntime**.
 > (Residual PPO, training from scratch, and BC distillation with Critic warmup).
 
 > **Update (2027-01-01):** the zero-training fall was mostly a porting problem, not a
-> PhysX/Jolt limit. With `--drive native --unity-scene`, the untouched `Walker.onnx` walks
-> to the target and on to the next ones. See [Section 5.1](#51-native-drive-walkeronnx-walks-with-zero-training).
+> limit of the policy. With `--drive physx`, the untouched `Walker.onnx` walks from target to target
+> much like in Unity. See [Section 5.1](#51-walkeronnx-walks-with-zero-training).
 > Sections 5–7 describe the original `Implicit` drive, which all trained models depend on.
 
-![Same Walker.onnx with zero training: the Implicit drive falls repeatedly, the native Jolt drive walks to its targets](docs/native_drive_comparison.gif)
+![Same Walker.onnx with zero training: the Implicit drive falls repeatedly, the PhysX-style solver walks to its targets](docs/zero_training_comparison.gif)
 
 *The same `Walker.onnx`, never trained in Godot, on both sides; 18 s in real time. Left: original
-defaults. Right: `--drive native --unity-scene`, which fell once in 105 simulated minutes.*
+defaults. Right: `--drive physx`.*
 
 ---
 
@@ -179,64 +179,84 @@ and solver differences between **Unity PhysX** and **Jolt Physics**.
 
 > **Superseded:** the conclusion above holds only for the `Implicit` drive. See Section 5.1.
 
-### 5.1 Native Drive: `Walker.onnx` Walks With Zero Training
+### 5.1 `Walker.onnx` Walks With Zero Training
 
-`--drive native` replaces the custom torque solver with Jolt's own joint springs, solved
-together with the other joints and the contacts. `--unity-scene` reproduces Unity's Walker scene
-and adds a limit on how fast the requested direction turns. Simulated time, deterministic policy:
+`--drive physx` simulates the ragdoll with [Scripts/PhysxRagdollSolver.cs](Scripts/PhysxRagdollSolver.cs), a small
+C# re-implementation of the parts of PhysX's solver that the policy depends on. Jolt is not used for the
+ragdoll in this mode; Godot displays it. The network, its weights and its inputs are Unity's.
 
-| Setup | Requested speed | Turn limit | Simulated time | Falls | Mean time between falls | Targets touched |
+#### Compared with Unity
+
+Unity's own recording (`ExpertWalker.demo`, same network) against Godot, at the same six requested speeds, with sampled
+actions and no turn limit:
+
+| | Simulated time | Falls | Mean time between falls | Falls after turns ≥ 120° | Median time to face the target (turns ≥ 120°) |
+|---|---:|---:|---:|---:|---:|
+| Unity recording | 333 s | 2 | 167 s | 2 of 41 (5%) | 0.87 s |
+| **Godot, `--drive physx`** | 2,165 s | 33 | **66 s** | 31 of 259 (12%) | 0.80 s |
+| Godot, `--drive native` (Jolt) | 802 s | 92 | 8.7 s | 46 of 87 (53%) | 0.87 s |
+
+The recording has only two falls, so it cannot tell whether the remaining difference between the first two rows is real.
+
+Deterministic actions, simulated time:
+
+| Mode | Requested speed | Turn limit | Simulated time | Falls | Targets touched | Mean speed |
 |---|---:|---:|---:|---:|---:|---:|
-| `Implicit` (original) | 10 | none | 100 s | 123 | 0.8 s | 0 |
-| `Native` + Unity scene | 3 | none | 1,600 s | 68 | 24 s | 286 |
-| `Native` + Unity scene | 3 | 45°/s | 5,500 s | 16 | 344 s | 570 |
-| **`Native` + Unity scene (default)** | **2** | **45°/s** | **6,300 s** | **1** | **> 1 h** | **578** |
+| `physx` | 2 | none | 1,200 s | 1 | 253 | 1.6 m/s |
+| **`physx` (default)** | **5** | **none** | **5,400 s** | **24** | **1,472** | **2.1 m/s** |
+| `physx` | 10 | none | 900 s | 14 | 248 | 2.3 m/s |
+| `physx` | 5 | 90°/s | 1,200 s | 0 | 246 | 2.1 m/s |
+| `native --unity-scene` | 2 | 45°/s | 1,200 s | 0 | 113 | 1.1 m/s |
+| `implicit` (original) | 10 | none | 50 s | 60 | 0 | 0.7 m/s |
 
-What was wrong, by measured impact:
+#### What was missing
 
-1. **Drive gains were 57.3× too stiff.** Dividing `40000 / 5000` by 57.3 (degrees to radians)
-   took the mean episode from about 1.7 s to 5.9 s. That Unity treats these gains as per-degree
-   is inferred from this result, not confirmed in Unity's documentation.
-2. **The `Implicit` drive does not reach its targets.** Holding random poses with no gravity
-   or floor, joints stayed 12–76° away on average after 2 s (0.4–4° with its angular limits
-   off). The native drive reaches them within 0.1°, using the child as the joint's first body.
-3. **Target touches were never counted.** The target is an `Area3D`, which
-   `RigidBody3D.BodyEntered` does not report, so the target never moved after being reached.
-4. **Smaller mismatches:** quaternion signs in the observations (`q` vs. `-q`), stale foot
-   contact after a reset, extra default damping, and scene settings (`Walker.unity` uses gravity
-   ×1.5 and 75 Hz, i.e. 15 decisions/s, not 10).
+The recording stores observations and actions, so each recorded state can be rebuilt, advanced by one decision (1/15 s)
+in Godot and compared with what Unity did next. Median joint error, averaged over 13 joints:
 
-#### Why it still fell every 12–17 s, and the fix
+| Simulation | Error |
+|---|---:|
+| Jolt (`native`) | 4.76° |
+| PhysX-style solver, joints in prefab order | 2.72° |
+| + joint order recovered from the recording | 1.27° |
+| + no drive torque on locked axes | 0.59° |
+| + cone limits, self-collision, contact distance | 0.47° |
 
-Of 154 logged falls, 153 came after a target was touched and moved, mostly within 4 s and when
-the new target required a turn above 90°. It practically never fell while walking straight.
+1. **Joint order.** PhysX stops after 12 iterations, before the joints converge, so those solved last win. The policy
+   learned with that. The order is not in the prefab; it was found by searching for the best match.
+2. **Locked axes get no drive torque.** A raised thigh is therefore loose sideways in Unity.
+3. **Self-collision.** Arms and trunk touch often. Adding it, together with the cone limits, took the time between falls
+   from 7.2 s to 66 s.
+4. **Sign of `FromToRotation`.** Unity returns the opposite quaternion for about half of the turns beyond 120°. The port
+   fed the policy the wrong sign for hips and head there. Fixed in `physx` and `native`; `implicit` keeps the
+   old version because its trained models depend on it.
+5. **Scene settings.** Gravity ×1.5, 75 Hz, 15 decisions/s, a 0.25 m target cube spawned within 9 m.
+6. **Target touches were never counted**, because the target is an `Area3D`, which `RigidBody3D.BodyEntered` does not report.
 
-- **Foot friction:** PhysX's default patch friction can apply the full normal force at two anchors,
-  so Unity's 0.6 can act like 1.2. Using 1.2 raised the time between falls from 14.1 s to 23.7 s
-  (about 1,250 s simulated each); higher values gave no further gain.
-- **Target placement:** Unity's `Platform.prefab` spawns a 0.25 m cube anywhere within 9 m. The port
-  used a 0.6 m sphere on a fixed 12 m ring.
-- **Turn limit (an addition, not in Unity):** the requested direction now rotates at up to 45°/s
-  instead of jumping to the new target. This is what removes nearly all remaining falls. The network
-  and its weights are unchanged. The cost is a slower approach to each target.
+Iteration count, friction (0.6), gravity and error correction were also varied; Unity's or PhysX's default was at or
+near the best match each time. The feet are the least accurate part (about 2° median, up to 25° in 1% of the steps), mostly when the
+walker stands on the tip of one foot.
 
-Tested and rejected: self-collision (enabled in Unity, but no better here), 75, 150 and 450 Hz
-physics, sampled instead of deterministic actions, and flipped joint axes. Halving or doubling the
-drive gains made it fall about four times more often, which supports the 57.3 factor.
+#### Jolt alternative
 
-Options added for this mode:
+`--drive native --unity-scene` uses Jolt's joint springs instead. It needs adjustments that are not in Unity: drive gains
+divided by 57.3, friction 1.2, speed 2 and a 45°/s limit on how fast the requested direction turns. It walks
+steadily but more slowly. Copying PhysX's joint order, rate and iteration count into Jolt did not help.
+
+#### Limits of the `physx` mode
+
+The ragdoll only collides with itself, a flat floor at `y = 0` and the target. It does not interact with other Godot bodies.
 
 | Option | Effect |
 |---|---|
-| `--drive native` / `--drive implicit` | Selects the joint drive (default `implicit`). `native` also turns the residual model off |
-| `--unity-scene` | Gravity ×1.5, 225 Hz with 15 decisions/s, friction 1.2, Unity target cube and placement, speed 2, 45°/s turn limit |
-| `--target-speed <m/s>` | Requested walking speed; place it after `--unity-scene` |
-| `--target-radius <m>` | Target spawn radius (9 with `--unity-scene`, otherwise 12); place it after `--unity-scene` |
-| `--turn-rate <deg/s>` | Turn limit; `0` turns instantly, as in Unity; place it after `--unity-scene` |
+| `--drive physx` / `native` / `implicit` | Selects the simulation (default `implicit`). The first two also turn the residual model off; `physx` also applies Unity's scene settings |
+| `--unity-scene` | With `native`: Unity's scene settings plus the adjustments above |
+| `--target-speed <m/s>` | Requested walking speed |
+| `--target-radius <m>` | Target spawn radius |
+| `--turn-rate <deg/s>` | Turn limit; `0` turns instantly, as in Unity |
+| `--sampled` | Samples the actions, as in the recording, instead of using the deterministic output |
 
-Still open: without the turn limit the walker falls on about a third of the turns above 120°, more
-often to one side. Whether the original does the same in Unity is unknown. Requesting more than
-3 m/s also makes it less stable.
+Place the last four after `--drive` and `--unity-scene`, which reset the first three.
 
 ---
 
@@ -370,8 +390,8 @@ dotnet build "GodotWalkerUnityTransfer.csproj"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/scratch_policy.onnx"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/free_distilled_warm_policy.onnx"
 
-# 3c. Original Walker.onnx, zero training, native Jolt drive (Section 5.1)
-& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --drive native --unity-scene
+# 3c. Original Walker.onnx, zero training, PhysX-style solver (Section 5.1)
+& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --drive physx
 
 # 4. Run headless diagnostic
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe" `

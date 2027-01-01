@@ -9,7 +9,9 @@ public enum JointDriveMode
     /// <summary>Per-joint implicit PD impulse applied before the physics step (what the trained models use).</summary>
     Implicit,
     /// <summary>Jolt joint springs, solved together with the other joints and the contacts, as PhysX does.</summary>
-    Native
+    Native,
+    /// <summary>The whole ragdoll is simulated by <see cref="PhysxRagdollSolver"/>; Jolt is not involved.</summary>
+    PhysX
 }
 
 /// <summary>
@@ -24,6 +26,13 @@ public sealed class UnityBodyPart
     public RigidBody3D Body { get; set; }
     public RigidBody3D ParentBody { get; set; }
     public Generic6DofJoint3D Joint { get; set; }
+    // Only set in JointDriveMode.PhysX, where Body just displays the simulated pose
+    public PhysxRagdollSolver.Body SimBody { get; set; }
+    public PhysxRagdollSolver.Joint SimJoint { get; set; }
+
+    /// <summary>Velocities in Godot space, whichever engine simulates the body.</summary>
+    public Vector3 LinearVelocity => SimBody == null ? Body.LinearVelocity : UnityConversion.FlipZ(ToGodot(SimBody.LinearVelocity));
+    public Vector3 AngularVelocity => SimBody == null ? Body.AngularVelocity : UnityConversion.FlipPseudovector(ToGodot(SimBody.AngularVelocity));
 
     // Exact initial transform in Godot world space (for Reset)
     public Transform3D StartingTransform { get; set; }
@@ -58,9 +67,36 @@ public sealed class UnityBodyPart
 
     public bool HasJoint => ParentBody != null;
 
+    public static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+    public static System.Numerics.Vector3 ToNumerics(Vector3 v) => new(v.X, v.Y, v.Z);
+    public static System.Numerics.Quaternion ToNumerics(Quaternion q) => new(q.X, q.Y, q.Z, q.W);
+
+    /// <summary>Hands the current target and strength to the PhysX-style solver.</summary>
+    public void ApplySimDrive()
+    {
+        if (SimJoint == null)
+            return;
+        SimJoint.Target = ToNumerics(TargetRotationUnity);
+        SimJoint.MaxForce = CurrentStrength;
+    }
+
+    /// <summary>Shows the simulated pose on the Godot body.</summary>
+    public void SyncFromSim()
+    {
+        var q = SimBody.Rotation;
+        var basis = new Basis(UnityConversion.FlipQuaternion(new Quaternion(q.X, q.Y, q.Z, q.W)).Normalized());
+        Body.GlobalTransform = new Transform3D(basis, UnityConversion.FlipZ(ToGodot(SimBody.Position)));
+    }
+
     public void Reset()
     {
-        if (Body != null)
+        if (SimBody != null)
+        {
+            SimBody.Teleport(ToNumerics(UnityConversion.FlipZ(StartingTransform.Origin)),
+                ToNumerics(UnityConversion.FlipQuaternion(StartingTransform.Basis.GetRotationQuaternion())));
+            SyncFromSim();
+        }
+        else if (Body != null)
         {
             Body.GlobalTransform = StartingTransform;
             Body.LinearVelocity = Vector3.Zero;
@@ -118,8 +154,8 @@ public sealed class UnityBodyPart
         if (!HasJoint || Joint == null || IsWelded)
             return;
 
-        // Unity's angular drive gains behave as per-degree values: dividing them by 57.3 is what makes
-        // the official policy walk here (measured, not documented by Unity). Jolt expects radians.
+        // Dividing the prefab's gains by 57.3 is an empirical adjustment that makes the official policy walk in
+        // Jolt. PhysX itself does not do this: PhysxRagdollSolver matches Unity with the gains divided by 4.
         float stiffness = Mathf.DegToRad(MaxJointSpring) * springScale;
         float damping = Mathf.DegToRad(JointDampen) * damperScale;
 

@@ -256,6 +256,16 @@ public static class WalkerRagdollBuilder
                 PhysicsMaterialOverride = new PhysicsMaterial { Friction = friction, Bounce = 0.0f },
             };
 
+            if (driveMode == JointDriveMode.PhysX)
+            {
+                // Display only: PhysxRagdollSolver moves it
+                rb.FreezeMode = RigidBody3D.FreezeModeEnum.Static;
+                rb.Freeze = true;
+                rb.ContactMonitor = false;
+                rb.CollisionLayer = 0;
+                rb.CollisionMask = 0;
+            }
+
             if (driveMode == JointDriveMode.Native)
             {
                 // Unity has no world damping; Godot would add its default 0.1 to the prefab's 0.05
@@ -362,6 +372,8 @@ public static class WalkerRagdollBuilder
             var childBp = dict[spec.Name];
             var parentBp = dict[spec.Parent];
             childBp.ParentBody = parentBp.Body;
+            if (driveMode == JointDriveMode.PhysX)
+                continue;
 
             // Anchor position in world Godot space (exact Unity ConfigurableJoint m_Anchor)
             Vector3 anchorUnityWorld = worldUnityPositions[spec.Name] + spec.UnityAnchor;
@@ -427,6 +439,34 @@ public static class WalkerRagdollBuilder
             ordered.Add(dict[name]);
 
         return (ordered, dict);
+    }
+
+    /// <summary>Creates the same ragdoll in a <see cref="PhysxRagdollSolver"/> and links it to the body parts.</summary>
+    public static PhysxRagdollSolver BuildPhysxSolver(Dictionary<string, UnityBodyPart> parts)
+    {
+        var solver = new PhysxRagdollSolver();
+        foreach (var spec in Specs)
+        {
+            parts[spec.Name].SimBody = spec.ShapeType switch
+            {
+                "sphere" => solver.AddSphere(spec.Mass, spec.Radius),
+                "box" => solver.AddBox(spec.Mass, UnityBodyPart.ToNumerics(spec.BoxSize), UnityBodyPart.ToNumerics(spec.BoxCenter)),
+                _ => solver.AddCapsule(spec.Mass, spec.Radius, spec.Height,
+                    spec.Direction == 0 ? System.Numerics.Vector3.UnitX : System.Numerics.Vector3.UnitY)
+            };
+        }
+        foreach (var spec in Specs)
+        {
+            if (spec.Parent == null)
+                continue;
+            var bp = parts[spec.Name];
+            bp.SimJoint = solver.AddJoint(spec.Name, bp.SimBody, parts[spec.Parent].SimBody,
+                UnityBodyPart.ToNumerics(spec.UnityAnchor), UnityBodyPart.ToNumerics(spec.UnityLocalPos), UnityBodyPart.ToNumerics(bp.UnityJointFrame),
+                new System.Numerics.Vector3(spec.LowX, -spec.LimY, -spec.LimZ), new System.Numerics.Vector3(spec.HighX, spec.LimY, spec.LimZ),
+                bp.MaxJointSpring, bp.JointDampen);
+        }
+        solver.Finish();
+        return solver;
     }
 
     private static void SetAngularLimit(Generic6DofJoint3D joint, string axis, bool enabled, float lowDeg, float highDeg)

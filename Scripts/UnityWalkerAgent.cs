@@ -69,6 +69,7 @@ public partial class UnityWalkerAgent : Node3D
     private UnityBodyPart _hips;
     private UnityBodyPart _head;
     private InferenceSession _session;
+    private PhysxRagdollSolver _physx;
     private InferenceSession _residualSession;
     private string _residualInputName = "obs_0";
     private string _residualOutputName = "residual_actions";
@@ -123,6 +124,8 @@ public partial class UnityWalkerAgent : Node3D
         _bodyPartsDict = built.Dict;
         _hips = _bodyPartsDict["hips"];
         _head = _bodyPartsDict["head"];
+        if (DriveMode == JointDriveMode.PhysX)
+            _physx = WalkerRagdollBuilder.BuildPhysxSolver(_bodyPartsDict);
 
         // Wire ground contact signals
         foreach (var bp in _bodyPartsList)
@@ -179,21 +182,22 @@ public partial class UnityWalkerAgent : Node3D
             {
                 DriveMode = mode;
                 // The residual models were trained to compensate for the Implicit drive
-                if (mode == JointDriveMode.Native)
+                if (mode != JointDriveMode.Implicit)
                     UseResidualModel = false;
+                if (mode == JointDriveMode.PhysX)
+                    UseUnityScene();
             }
             else if (args[i] == "--unity-scene")
             {
-                // Walker.unity: gravity x1.5, 75 Hz, one decision every 5 ticks (225 Hz / 15 = 15 decisions/s)
-                GravityScale = 1.5f;
+                UseUnityScene();
+                // The PhysX mode needs none of the adjustments below
+                if (DriveMode == JointDriveMode.PhysX)
+                    continue;
+                // 225 Hz / 15 keeps Unity's 15 decisions/s; Jolt is less stable at 75 Hz
                 Engine.PhysicsTicksPerSecond = 225;
                 DecisionPeriod = 15;
                 // PhysX's default patch friction can apply the full normal force at two anchors, doubling 0.6
                 Friction = 1.2f;
-                // Platform.prefab: a 0.25 m cube resting on the floor, spawned within a 9 m radius
-                UseUnityTargets = true;
-                TargetSpawnRadius = 9.0f;
-                TargetHeight = 0.125f;
                 // Not from Unity, which draws a speed in [0.1, 10] and turns instantly: most stable values measured here
                 TargetWalkingSpeed = 2.0f;
                 MaxTurnRate = 45.0f;
@@ -204,6 +208,8 @@ public partial class UnityWalkerAgent : Node3D
                 TargetWalkingSpeed = speed;
             else if (args[i] == "--target-radius" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float radius))
                 TargetSpawnRadius = radius;
+            else if (args[i] == "--sampled")
+                UseDeterministicActions = false;
             else if (args[i] == "--no-limits")
                 EnforceAngularLimits = false;
             else if (args[i] == "--no-residual")
@@ -231,6 +237,20 @@ public partial class UnityWalkerAgent : Node3D
             else if (args[i] == "--time-scale" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ts))
                 Engine.TimeScale = ts;
         }
+    }
+
+    /// <summary>Walker.unity and Platform.prefab settings.</summary>
+    private void UseUnityScene()
+    {
+        GravityScale = 1.5f;
+        Engine.PhysicsTicksPerSecond = PhysxRagdollSolver.TicksPerSecond;
+        DecisionPeriod = 5;
+        // A 0.25 m cube resting on the floor, spawned within a 9 m radius
+        UseUnityTargets = true;
+        TargetSpawnRadius = 9.0f;
+        TargetHeight = 0.125f;
+        TargetWalkingSpeed = 5.0f;
+        MaxTurnRate = 0.0f;
     }
 
     private void LoadOnnxModel()
@@ -404,17 +424,38 @@ public partial class UnityWalkerAgent : Node3D
     private void OnBodyPartEntered(UnityBodyPart bp, Node other)
     {
         if (other is StaticBody3D && other.Name == "Floor")
+            OnGroundTouched(bp);
+    }
+
+    private void OnGroundTouched(UnityBodyPart bp)
+    {
+        bp.TouchingGround = true;
+        if (bp.PenalizeGroundContact)
+            EpisodeReward += bp.GroundContactPenalty;
+        if (bp.AgentDoneOnGroundContact && EpisodeStep > 5 && !_needsReset)
         {
-            bp.TouchingGround = true;
-            if (bp.PenalizeGroundContact)
-                EpisodeReward += bp.GroundContactPenalty;
-            if (bp.AgentDoneOnGroundContact && EpisodeStep > 5 && !_needsReset)
-            {
-                Falls++;
-                _needsReset = true;
-                _resetReason = $"ground_contact:{bp.Name}";
-            }
+            Falls++;
+            _needsReset = true;
+            _resetReason = $"ground_contact:{bp.Name}";
         }
+    }
+
+    /// <summary>Advances the PhysX-style simulation by one tick and reports its contacts.</summary>
+    private void StepPhysx()
+    {
+        _physx.Step();
+        var cube = TargetNode != null ? UnityBodyPart.ToNumerics(UnityConversion.FlipZ(TargetNode.GlobalPosition)) : default;
+        bool touchedTarget = false;
+        foreach (var bp in _bodyPartsList)
+        {
+            bp.SyncFromSim();
+            if (bp.SimBody.TouchingGround && !bp.TouchingGround)
+                OnGroundTouched(bp);
+            bp.TouchingGround = bp.SimBody.TouchingGround;
+            touchedTarget |= TargetNode != null && PhysxRagdollSolver.TouchesCube(bp.SimBody, cube, 0.125f, 0.01f);
+        }
+        if (touchedTarget)
+            OnTargetTouched();
     }
 
     private void OnTargetTouched()
@@ -490,11 +531,15 @@ public partial class UnityWalkerAgent : Node3D
         }
     }
 
+    private Quaternion GetRelativeOrientation(Vector3 from, Vector3 to) => DriveMode == JointDriveMode.Implicit
+        ? UnityConversion.FromToRotation(from, to)
+        : UnityConversion.FromToRotationUnitySign(from, to);
+
     private Vector3 GetAvgVelocityUnity()
     {
         var sum = Vector3.Zero;
         foreach (var bp in _bodyPartsList)
-            sum += UnityConversion.FlipZ(bp.Body.LinearVelocity);
+            sum += UnityConversion.FlipZ(bp.LinearVelocity);
         return sum / _bodyPartsList.Count;
     }
 
@@ -526,7 +571,7 @@ public partial class UnityWalkerAgent : Node3D
 
         // 4. Rotation delta: hips.forward -> cubeForward (4)
         var hipsFwd = UnityConversion.GetUnityForward(_hips.Body);
-        var qHips = UnityConversion.FromToRotation(hipsFwd, cubeForward);
+        var qHips = GetRelativeOrientation(hipsFwd, cubeForward);
         _obsBuffer[k++] = qHips.X;
         _obsBuffer[k++] = qHips.Y;
         _obsBuffer[k++] = qHips.Z;
@@ -534,7 +579,7 @@ public partial class UnityWalkerAgent : Node3D
 
         // 5. Rotation delta: head.forward -> cubeForward (4)
         var headFwd = UnityConversion.GetUnityForward(_head.Body);
-        var qHead = UnityConversion.FromToRotation(headFwd, cubeForward);
+        var qHead = GetRelativeOrientation(headFwd, cubeForward);
         _obsBuffer[k++] = qHead.X;
         _obsBuffer[k++] = qHead.Y;
         _obsBuffer[k++] = qHead.Z;
@@ -566,13 +611,13 @@ public partial class UnityWalkerAgent : Node3D
             _obsBuffer[k++] = bp.TouchingGround ? 1.0f : 0.0f;
 
             // Velocity in cube space (3)
-            var velLocal = UnityConversion.InverseTransformDirection(_cubeRotUnity, UnityConversion.FlipZ(bp.Body.LinearVelocity));
+            var velLocal = UnityConversion.InverseTransformDirection(_cubeRotUnity, UnityConversion.FlipZ(bp.LinearVelocity));
             _obsBuffer[k++] = velLocal.X;
             _obsBuffer[k++] = velLocal.Y;
             _obsBuffer[k++] = velLocal.Z;
 
             // Angular velocity in cube space (3)
-            var angLocal = UnityConversion.InverseTransformDirection(_cubeRotUnity, UnityConversion.FlipPseudovector(bp.Body.AngularVelocity));
+            var angLocal = UnityConversion.InverseTransformDirection(_cubeRotUnity, UnityConversion.FlipPseudovector(bp.AngularVelocity));
             _obsBuffer[k++] = angLocal.X;
             _obsBuffer[k++] = angLocal.Y;
             _obsBuffer[k++] = angLocal.Z;
@@ -588,7 +633,7 @@ public partial class UnityWalkerAgent : Node3D
             {
                 var qLocal = bp.GetUnityLocalRotation();
                 // q and -q are the same rotation, but Walker.onnx was trained with w >= 0
-                if (DriveMode == JointDriveMode.Native)
+                if (DriveMode != JointDriveMode.Implicit)
                     qLocal = UnityConversion.Canonicalize(qLocal);
                 _obsBuffer[k++] = qLocal.X;
                 _obsBuffer[k++] = qLocal.Y;
@@ -793,10 +838,12 @@ public partial class UnityWalkerAgent : Node3D
             }
 
             ApplyActions(actions);
-            if (DriveMode == JointDriveMode.Native)
+            foreach (var bp in _bodyPartsList)
             {
-                foreach (var bp in _bodyPartsList)
+                if (DriveMode == JointDriveMode.Native)
                     bp.ApplyNativeSlerpDrive(SpringScale, DamperScale);
+                else if (DriveMode == JointDriveMode.PhysX)
+                    bp.ApplySimDrive();
             }
 
             if (_auditMode && Episode == 1 && EpisodeStep <= 100)
@@ -831,6 +878,9 @@ public partial class UnityWalkerAgent : Node3D
             float subRew = (LastReward + 0.50f * Mathf.Clamp(fwdVel, -1.0f, 4.0f) + 0.30f * Mathf.Clamp(chestUpY, -1f, 1f) + 0.10f) / Mathf.Max(DecisionPeriod, 1);
             _decisionRewardAccum += subRew;
         }
+
+        if (_physx != null)
+            StepPhysx();
 
         EpisodeStep++;
         TotalSteps++;
