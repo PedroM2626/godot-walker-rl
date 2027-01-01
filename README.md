@@ -14,6 +14,17 @@ natively via **Microsoft.ML.OnnxRuntime**.
 > and Godot Physics 3D / Jolt Physics, and the subsequent controlled RL experiments
 > (Residual PPO, training from scratch, and BC distillation with Critic warmup).
 
+> **Update (2027-01-01):** the zero-training fall was mostly a porting problem, not a
+> PhysX/Jolt limit. With `--drive native --unity-scene`, the untouched `Walker.onnx` walks
+> to the target and on to the next ones. See [Section 5.1](#51-native-drive-walkeronnx-walks-with-zero-training).
+> Sections 5–7 describe the original `Implicit` drive, which all trained models depend on.
+
+![Same Walker.onnx with zero training: the Implicit drive falls repeatedly, the native Jolt drive walks to its targets](docs/native_drive_comparison.gif)
+
+*Same untrained-in-Godot `Walker.onnx` on both sides, 16 s in real time. Left: original defaults.
+Right: `--drive native --unity-scene --target-speed 3 --target-radius 6`, a take with no falls;
+on average it falls about every 17 s at this speed (12 m radius).*
+
 ---
 
 ## 1. Why the Legacy Project (`walker/`) Was Not a Faithful Transfer
@@ -167,6 +178,46 @@ analytical values to 4 decimal places), and rest-pose observations were audited 
 duration), zero-shot `Walker.onnx` still falls after ~0.8–0.9 s due to residual contact
 and solver differences between **Unity PhysX** and **Jolt Physics**.
 
+> **Superseded:** the conclusion above holds only for the `Implicit` drive. See Section 5.1.
+
+### 5.1 Native Drive: `Walker.onnx` Walks With Zero Training
+
+`--drive native` replaces the custom torque solver with Jolt's own joint springs, solved
+together with the other joints and the contacts. Measured with `--drive native --unity-scene`,
+12 m target radius, 6 runs of 70 s simulated per row (the first row is a single 50 s run):
+
+| Setup | Target speed | Mean time between falls | Best episode | Targets touched |
+|---|---:|---:|---:|---:|
+| `Implicit` (original) | 10 | 0.8 s | 1.0 s | 0 |
+| `Native` + `--unity-scene` | 5 | 12.4 s | 25.0 s | 51 in 420 s |
+| `Native` + `--unity-scene` | 3 | **16.8 s** | **29.8 s** | 41 in 420 s |
+
+What was wrong, by measured impact:
+
+1. **Drive gains were 57.3× too stiff.** Dividing `40000 / 5000` by 57.3 (degrees to radians)
+   took the mean episode from about 1.7 s to 5.9 s. That Unity treats these gains as per-degree
+   is inferred from this result, not confirmed in Unity's documentation.
+2. **The `Implicit` drive does not reach its targets.** Holding random poses with no gravity
+   or floor, joints stayed 12–76° away on average after 2 s (0.4–4° with its angular limits
+   off). The native drive reaches them within 0.1°, using the child as the joint's first body.
+3. **Target touches were never counted.** The target is an `Area3D`, which
+   `RigidBody3D.BodyEntered` does not report, so the target never moved after being reached.
+4. **Smaller mismatches:** quaternion signs in the observations (`q` vs. `-q`), stale foot
+   contact after a reset, extra default damping, and scene settings (`Walker.unity` uses gravity
+   ×1.5 and 75 Hz, i.e. 15 decisions/s, not 10).
+
+Options added for this mode:
+
+| Option | Effect |
+|---|---|
+| `--drive native` / `--drive implicit` | Selects the joint drive (default `implicit`). `native` also turns the residual model off |
+| `--unity-scene` | Gravity ×1.5, 225 Hz with 15 decisions/s, target speed 5, target height 0.2 m |
+| `--target-speed <m/s>` | Requested walking speed; place it after `--unity-scene` |
+| `--target-radius <m>` | Distance at which targets appear (default 12) |
+
+Still open: the walker falls every 12–17 s on average, and there is no Unity recording to
+compare against, so how often the original falls is unknown.
+
 ---
 
 ## 6. Residual PPO Fine-Tuning (Over Frozen `Walker.onnx`)
@@ -256,7 +307,8 @@ parallel workers). Every evaluation below is deterministic and standalone in God
    best `3.04 s`) and displacement (`2.62 m`), closely followed by `C2` (`2.63 s`, best
    `2.87 s`, `2.33 m`, `0.779 m` — with only `500k` free PPO steps).
 4. **Honest limitation:** No model has yet walked the full `12 m` to touch the target
-   (`target_touches = 0` across all evaluations).
+   (`target_touches = 0` across all evaluations). The touch counter itself was broken at the
+   time (Section 5.1), but the maximum displacement of `2.62 m` confirms it.
 
 Training logs:
 - [Training/training_log.csv](Training/training_log.csv) (Arm A2)
@@ -264,6 +316,19 @@ Training logs:
 - [Training/ablation_scratch_log.csv](Training/ablation_scratch_log.csv) (Arm B from scratch)
 - [Training/ablation_distilled_log.csv](Training/ablation_distilled_log.csv) (Arm C1 cold)
 - [Training/ablation_c2_warm_log.csv](Training/ablation_c2_warm_log.csv) (Arm C2 with warmup)
+
+### Resuming a Run
+
+`train_ablation.py` can continue from a checkpoint. `--total-steps` is the cumulative target, and
+outputs go to `*_resumed` files so the originals are kept. For `C2`, use `--lr 5e-5`: in short
+tests it kept the KL near the original `0.017`, while the default `3e-4` pushed it to about `0.23`.
+
+```powershell
+python -u Training/train_ablation.py --mode distill `
+  --resume Training/best_distilled_warm.pt --lr 5e-5 --total-steps 3000000
+```
+
+This still trains on the `Implicit` drive; the training scripts do not launch the native one yet.
 
 ---
 
@@ -284,6 +349,9 @@ dotnet build "GodotWalkerUnityTransfer.csproj"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --residual-onnx "res://models/residual_paired_500k.onnx"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/scratch_policy.onnx"
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --policy-onnx "res://models/free_distilled_warm_policy.onnx"
+
+# 3c. Original Walker.onnx, zero training, native Jolt drive (Section 5.1)
+& "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64.exe" --path "." -- --drive native --unity-scene --target-speed 3
 
 # 4. Run headless diagnostic
 & "D:\Godot_v4.5.2-stable_mono_win64\Godot_v4.5.2-stable_mono_win64_console.exe" `

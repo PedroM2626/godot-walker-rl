@@ -220,7 +220,10 @@ public static class WalkerRagdollBuilder
     /// </summary>
     public static (List<UnityBodyPart> OrderedList, Dictionary<string, UnityBodyPart> Dict) Build(
         Node3D root,
-        float spawnHipHeight = 0.85f)
+        float spawnHipHeight = 0.85f,
+        JointDriveMode driveMode = JointDriveMode.Implicit,
+        bool nativeAngularLimits = false,
+        float gravityScale = 1f)
     {
         var dict = new Dictionary<string, UnityBodyPart>();
         var worldUnityPositions = new Dictionary<string, Vector3>();
@@ -240,6 +243,7 @@ public static class WalkerRagdollBuilder
                 Name = spec.Name,
                 Position = godotPos,
                 Mass = spec.Mass,
+                GravityScale = gravityScale,
                 LinearDamp = 0.05f,
                 AngularDamp = 0.05f,
                 CanSleep = false,
@@ -250,6 +254,13 @@ public static class WalkerRagdollBuilder
                 CollisionMask = 1,  // Collides with floor (layer 1)
                 PhysicsMaterialOverride = new PhysicsMaterial { Friction = 0.6f, Bounce = 0.0f },
             };
+
+            if (driveMode == JointDriveMode.Native)
+            {
+                // Unity has no world damping; Godot would add its default 0.1 to the prefab's 0.05
+                rb.LinearDampMode = RigidBody3D.DampMode.Replace;
+                rb.AngularDampMode = RigidBody3D.DampMode.Replace;
+            }
 
             // Add collider & matching visual mesh
             var (shape, mesh, localOffsetGodot, rotDeg) = CreateShapeAndMesh(spec);
@@ -359,6 +370,10 @@ public static class WalkerRagdollBuilder
             {
                 Name = $"{spec.Name}_joint",
                 Position = anchorGodotWorld,
+                // Native springs act on the joint axes, so they must match Unity's joint frame
+                Quaternion = driveMode == JointDriveMode.Native
+                    ? UnityConversion.FlipQuaternion(childBp.UnityJointFrame)
+                    : Quaternion.Identity,
                 ExcludeNodesFromCollision = true
             };
             // Lock all 3 linear DOFs (ball-socket/hinge anchor)
@@ -390,14 +405,18 @@ public static class WalkerRagdollBuilder
             }
             else
             {
-                joint.Set("angular_limit_x/enabled", false);
-                joint.Set("angular_limit_y/enabled", false);
-                joint.Set("angular_limit_z/enabled", false);
+                bool limits = driveMode == JointDriveMode.Native && nativeAngularLimits;
+                SetAngularLimit(joint, "angular_limit_x", limits, spec.LowX, spec.HighX);
+                SetAngularLimit(joint, "angular_limit_y", limits, -spec.LimY, spec.LimY);
+                SetAngularLimit(joint, "angular_limit_z", limits, -spec.LimZ, spec.LimZ);
             }
 
             root.AddChild(joint);
-            joint.NodeA = parentBp.Body.GetPath();
-            joint.NodeB = childBp.Body.GetPath();
+            // Unity's ConfigurableJoint measures the connected body (parent) relative to the child.
+            // Swing/twist limits are only equivalent if the native joint uses the same order.
+            bool childFirst = driveMode == JointDriveMode.Native;
+            joint.NodeA = (childFirst ? childBp : parentBp).Body.GetPath();
+            joint.NodeB = (childFirst ? parentBp : childBp).Body.GetPath();
             childBp.Joint = joint;
         }
 
@@ -407,6 +426,13 @@ public static class WalkerRagdollBuilder
             ordered.Add(dict[name]);
 
         return (ordered, dict);
+    }
+
+    private static void SetAngularLimit(Generic6DofJoint3D joint, string axis, bool enabled, float lowDeg, float highDeg)
+    {
+        joint.Set(axis + "/lower_angle", Mathf.DegToRad(lowDeg));
+        joint.Set(axis + "/upper_angle", Mathf.DegToRad(highDeg));
+        joint.Set(axis + "/enabled", enabled);
     }
 
     private static (Shape3D, Mesh, Vector3, Vector3) CreateShapeAndMesh(PartSpec spec)

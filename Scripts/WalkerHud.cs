@@ -96,7 +96,7 @@ public partial class WalkerHud : CanvasLayer
 
     public override void _Process(double delta)
     {
-        _lblFps.Text = $"FPS: {Engine.GetFramesPerSecond()} | Physics: {Engine.PhysicsTicksPerSecond} Hz (Implicit PD)";
+        _lblFps.Text = $"FPS: {Engine.GetFramesPerSecond()} | Physics: {Engine.PhysicsTicksPerSecond} Hz ({_agent.DriveMode} drive)";
         if (_agent == null) return;
 
         _lblStatus.Text = _agent.StatusText;

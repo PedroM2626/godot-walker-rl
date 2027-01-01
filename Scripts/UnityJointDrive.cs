@@ -3,6 +3,15 @@ using Godot;
 
 namespace GodotWalkerUnityTransfer;
 
+/// <summary>How the slerpDrive targets are turned into joint torques.</summary>
+public enum JointDriveMode
+{
+    /// <summary>Per-joint implicit PD impulse applied before the physics step (what the trained models use).</summary>
+    Implicit,
+    /// <summary>Jolt joint springs, solved together with the other joints and the contacts, as PhysX does.</summary>
+    Native
+}
+
 /// <summary>
 /// Port of Unity.MLAgentsExamples.BodyPart + ConfigurableJoint slerpDrive using an
 /// unconditionally stable 3x3 Backward-Euler Implicit PD Angular Impulse Solver
@@ -97,6 +106,47 @@ public sealed class UnityBodyPart
     {
         strength = Mathf.Clamp(strength, -1f, 1f);
         CurrentStrength = (strength + 1f) * 0.5f * MaxJointForceLimit;
+    }
+
+    /// <summary>
+    /// Sends the current target to the joint's own springs (JointDriveMode.Native).
+    /// Requires the joint node to be oriented along UnityJointFrame (see WalkerRagdollBuilder).
+    /// The springs have no force limit, so CurrentStrength only switches them off at zero.
+    /// </summary>
+    public void ApplyNativeSlerpDrive(float springScale, float damperScale)
+    {
+        if (!HasJoint || Joint == null || IsWelded)
+            return;
+
+        // Unity's angular drive gains behave as per-degree values: dividing them by 57.3 is what makes
+        // the official policy walk here (measured, not documented by Unity). Jolt expects radians.
+        float stiffness = Mathf.DegToRad(MaxJointSpring) * springScale;
+        float damping = Mathf.DegToRad(JointDampen) * damperScale;
+
+        // With the child as node A (as in PhysX) the joint rotation is targetRotation itself;
+        // Godot's equilibrium angles have the opposite sign
+        var equilibrium = -new Basis(UnityConversion.FlipQuaternion(TargetRotationUnity)).GetEuler(EulerOrder.Zyx);
+        bool active = CurrentStrength > 1e-4f;
+        for (int i = 0; i < 3; i++)
+        {
+            string spring = SpringAxes[i];
+            Joint.Set(spring + "/stiffness", stiffness);
+            Joint.Set(spring + "/damping", damping);
+            Joint.Set(spring + "/equilibrium_point", equilibrium[i]);
+            Joint.Set(spring + "/enabled", active);
+        }
+    }
+
+    private static readonly string[] SpringAxes = { "angular_spring_x", "angular_spring_y", "angular_spring_z" };
+
+    /// <summary>True for joints with every angular axis locked (the hands).</summary>
+    public bool IsWelded => LowAngularXLimit == 0f && HighAngularXLimit == 0f && AngularYLimit == 0f && AngularZLimit == 0f;
+
+    /// <summary>Angle in degrees between the joint's current rotation and its drive target.</summary>
+    public float GetTrackingErrorDeg()
+    {
+        var target = UnityJointFrame * TargetRotationUnity.Inverse() * UnityJointFrame.Inverse() * InitialUnityLocalRot;
+        return Mathf.RadToDeg(UnityConversion.ToAxisAngle(target * GetUnityLocalRotation().Inverse()).AngleRad);
     }
 
     /// <summary>

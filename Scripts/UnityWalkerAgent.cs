@@ -29,6 +29,7 @@ public partial class UnityWalkerAgent : Node3D
     [Export] public int MaxEpisodeSteps { get; set; } = 20000;
     [Export] public float SpawnHipHeight { get; set; } = 0.82f;
     [Export] public float TargetSpawnRadius { get; set; } = 12.0f;
+    [Export] public float TargetHeight { get; set; } = 0.75f;
 
     // Implicit 3x3 Backward-Euler PD solver allows Unity's NATIVE gains (1.0 / 1.0)
     // without explicit-Euler explosion! Adjust ForceScale to match PhysX impulse feel.
@@ -36,6 +37,11 @@ public partial class UnityWalkerAgent : Node3D
     [Export] public float DamperScale { get; set; } = 1.0f;
     [Export] public float ForceScale { get; set; } = 1.0f;
     [Export] public bool EnforceAngularLimits { get; set; } = true;
+
+    // Implicit is the default because every trained model in models/ was trained with it
+    [Export] public JointDriveMode DriveMode { get; set; } = JointDriveMode.Implicit;
+    // Unity's Walker scene uses gravityMultiplier = 1.5 and fixedDeltaTime = 0.01333 (see --unity-scene)
+    [Export] public float GravityScale { get; set; } = 1.0f;
 
     // Telemetry exposed to HUD / Diagnostics
     public int Episode { get; private set; } = 1;
@@ -67,6 +73,7 @@ public partial class UnityWalkerAgent : Node3D
     private Vector3 _cubePosUnity = Vector3.Zero;
     private Quaternion _cubeRotUnity = Quaternion.Identity;
     private bool _needsReset = false;
+    private int _lastTouchStep = -1;
     private string _resetReason = "";
     private readonly RandomNumberGenerator _rng = new();
 
@@ -95,6 +102,8 @@ public partial class UnityWalkerAgent : Node3D
     private readonly List<float> _diagEpDistances = new();
     private Vector3 _epStartHipsUnity;
     private int _diagNaNCount = 0;
+    private double _diagTrackErrSum = 0.0;
+    private long _diagTrackErrCount = 0;
 
     public override void _Ready()
     {
@@ -102,7 +111,7 @@ public partial class UnityWalkerAgent : Node3D
         ParseCommandLineArgs();
 
         // Build exact 16-body / 15-joint Unity Walker ragdoll
-        var built = WalkerRagdollBuilder.Build(this, SpawnHipHeight);
+        var built = WalkerRagdollBuilder.Build(this, SpawnHipHeight, DriveMode, EnforceAngularLimits, GravityScale);
         _bodyPartsList = built.OrderedList;
         _bodyPartsDict = built.Dict;
         _hips = _bodyPartsDict["hips"];
@@ -115,6 +124,10 @@ public partial class UnityWalkerAgent : Node3D
             bp.Body.BodyEntered += (Node other) => OnBodyPartEntered(captured, other);
             bp.Body.BodyExited += (Node other) => OnBodyPartExited(captured, other);
         }
+
+        // The target is an Area3D, which RigidBody3D.BodyEntered never reports
+        if (TargetNode?.GetNodeOrNull<Area3D>("TargetArea") is { } targetArea)
+            targetArea.BodyEntered += _ => OnTargetTouched();
 
         // Load official Unity Walker.onnx (+ optional fine-tuned residual_delta.onnx)
         LoadOnnxModel();
@@ -150,6 +163,27 @@ public partial class UnityWalkerAgent : Node3D
                 DamperScale = kd;
             else if (args[i] == "--force-scale" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float kf))
                 ForceScale = kf;
+            else if (args[i] == "--drive" && i + 1 < args.Length && Enum.TryParse(args[i + 1], true, out JointDriveMode mode))
+            {
+                DriveMode = mode;
+                // The residual models were trained to compensate for the Implicit drive
+                if (mode == JointDriveMode.Native)
+                    UseResidualModel = false;
+            }
+            else if (args[i] == "--unity-scene")
+            {
+                // Walker.unity: gravity x1.5, 75 Hz, one decision every 5 ticks (225 Hz / 15 = 15 decisions/s)
+                GravityScale = 1.5f;
+                Engine.PhysicsTicksPerSecond = 225;
+                DecisionPeriod = 15;
+                // Typical values seen in training, read from the observation normalizer inside Walker.onnx
+                TargetWalkingSpeed = 5.0f;
+                TargetHeight = 0.2f;
+            }
+            else if (args[i] == "--target-speed" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float speed))
+                TargetWalkingSpeed = speed;
+            else if (args[i] == "--target-radius" && i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float radius))
+                TargetSpawnRadius = radius;
             else if (args[i] == "--no-limits")
                 EnforceAngularLimits = false;
             else if (args[i] == "--no-residual")
@@ -163,11 +197,13 @@ public partial class UnityWalkerAgent : Node3D
             else if (args[i] == "--policy-onnx" && i + 1 < args.Length)
             {
                 ResidualOnnxPath = args[i + 1];
+                UseResidualModel = true;
                 _directPolicyMode = true;
             }
             else if (args[i] == "--residual-onnx" && i + 1 < args.Length)
             {
                 ResidualOnnxPath = args[i + 1];
+                UseResidualModel = true;
                 _directPolicyMode = false;
             }
             else if (args[i] == "--port" && i + 1 < args.Length && int.TryParse(args[i + 1], out int p))
@@ -321,7 +357,7 @@ public partial class UnityWalkerAgent : Node3D
             float angle = _rng.RandfRange(-0.35f, 0.35f);
             var targetUnity = new Vector3(
                 Mathf.Sin(angle) * TargetSpawnRadius,
-                0.75f,
+                TargetHeight,
                 Mathf.Cos(angle) * TargetSpawnRadius
             );
             TargetNode.GlobalPosition = UnityConversion.FlipZ(targetUnity);
@@ -354,17 +390,30 @@ public partial class UnityWalkerAgent : Node3D
                 _resetReason = $"ground_contact:{bp.Name}";
             }
         }
-        else if (other.Name == "TargetArea" || other.Name == "Target")
+    }
+
+    private void OnTargetTouched()
+    {
+        // Several body parts can enter in the same tick; count one touch per target position
+        if (_needsReset || TotalSteps == _lastTouchStep)
+            return;
+        _lastTouchStep = TotalSteps;
+        TargetTouches++;
+        EpisodeReward += 1.0f;
+
+        float a = _rng.RandfRange(0f, Mathf.Tau);
+        var tUnity = new Vector3(Mathf.Cos(a) * TargetSpawnRadius, TargetHeight, Mathf.Sin(a) * TargetSpawnRadius);
+        TargetNode.GlobalPosition = UnityConversion.FlipZ(tUnity);
+    }
+
+    private static bool IsTouchingFloor(UnityBodyPart bp)
+    {
+        foreach (var other in bp.Body.GetCollidingBodies())
         {
-            TargetTouches++;
-            EpisodeReward += 1.0f;
-            if (TargetNode != null)
-            {
-                float a = _rng.RandfRange(0f, Mathf.Tau);
-                var tUnity = new Vector3(Mathf.Cos(a) * TargetSpawnRadius, 0.75f, Mathf.Sin(a) * TargetSpawnRadius);
-                TargetNode.GlobalPosition = UnityConversion.FlipZ(tUnity);
-            }
+            if (other is StaticBody3D && other.Name == "Floor")
+                return true;
         }
+        return false;
     }
 
     private void OnBodyPartExited(UnityBodyPart bp, Node other)
@@ -452,6 +501,11 @@ public partial class UnityWalkerAgent : Node3D
         // 7. Per-body-part observations in exact Unity order (16 * 10 + 13 * 5 = 225)
         foreach (var bp in _bodyPartsList)
         {
+            // BodyEntered is not re-emitted for a foot that stays on the floor across a reset.
+            // Only corrected in Native mode: the trained models learned with the original signal.
+            if (DriveMode == JointDriveMode.Native)
+                bp.TouchingGround = IsTouchingFloor(bp);
+
             // Ground check (1)
             _obsBuffer[k++] = bp.TouchingGround ? 1.0f : 0.0f;
 
@@ -477,6 +531,9 @@ public partial class UnityWalkerAgent : Node3D
             if (bp.Name != "hips" && bp.Name != "hand_L" && bp.Name != "hand_R")
             {
                 var qLocal = bp.GetUnityLocalRotation();
+                // q and -q are the same rotation, but Walker.onnx was trained with w >= 0
+                if (DriveMode == JointDriveMode.Native)
+                    qLocal = UnityConversion.Canonicalize(qLocal);
                 _obsBuffer[k++] = qLocal.X;
                 _obsBuffer[k++] = qLocal.Y;
                 _obsBuffer[k++] = qLocal.Z;
@@ -680,6 +737,11 @@ public partial class UnityWalkerAgent : Node3D
             }
 
             ApplyActions(actions);
+            if (DriveMode == JointDriveMode.Native)
+            {
+                foreach (var bp in _bodyPartsList)
+                    bp.ApplyNativeSlerpDrive(SpringScale, DamperScale);
+            }
 
             if (_auditMode && Episode == 1 && EpisodeStep <= 100)
             {
@@ -691,7 +753,13 @@ public partial class UnityWalkerAgent : Node3D
         float dt = 1.0f / Mathf.Max(Engine.PhysicsTicksPerSecond, 1);
         foreach (var bp in _bodyPartsList)
         {
-            bp.ApplyImplicitSlerpDrive(dt, SpringScale, DamperScale, ForceScale, EnforceAngularLimits);
+            if (_diagnosticMode && bp.HasJoint && !bp.IsWelded)
+            {
+                _diagTrackErrSum += bp.GetTrackingErrorDeg();
+                _diagTrackErrCount++;
+            }
+            if (DriveMode == JointDriveMode.Implicit)
+                bp.ApplyImplicitSlerpDrive(dt, SpringScale, DamperScale, ForceScale, EnforceAngularLimits);
         }
 
         // Telemetry & reward
@@ -767,10 +835,11 @@ public partial class UnityWalkerAgent : Node3D
 
         GD.Print("=== DIAGNOSTIC REPORT (UNITY WALKER ZERO-TRAINING TRANSFER) ===");
         GD.Print($"total_steps={TotalSteps} episodes={_diagEpLengths.Count} falls={Falls} target_touches={TargetTouches}");
-        GD.Print($"gains: spring_scale={SpringScale} damper_scale={DamperScale} force_scale={ForceScale} limits={EnforceAngularLimits} hz={Engine.PhysicsTicksPerSecond}");
+        GD.Print($"gains: spring_scale={SpringScale} damper_scale={DamperScale} force_scale={ForceScale} limits={EnforceAngularLimits} hz={Engine.PhysicsTicksPerSecond} drive={DriveMode} gravity_scale={GravityScale}");
         GD.Print($"obs_size={ExpectedObsSize} action_size={ExpectedActionSize} output_tensor={_actionOutputName}");
         GD.Print($"mean_hip_height={meanHip:F4} mean_speed={meanSpd:F4} last_obs_abs_max={LastObsAbsMax:F4} last_act_abs_mean={LastActionAbsMean:F4}");
         GD.Print($"mean_ep_len={meanEpLen:F2} best_ep_len={_diagBestEpLen} mean_ep_reward={meanEpRew:F3} max_displacement={maxDist:F4}");
+        GD.Print($"mean_joint_tracking_error_deg={_diagTrackErrSum / Math.Max(_diagTrackErrCount, 1):F2}");
         GD.Print($"nan_or_inf_count={_diagNaNCount}");
         GD.Print("=== END DIAGNOSTIC REPORT ===");
 
