@@ -1,3 +1,4 @@
+from pathlib import Path
 import re
 
 # Body parts definitions from Unity Prefab extracted earlier
@@ -233,7 +234,7 @@ func _sphere_shape(radius: float) -> SphereShape3D:
 	return shape
 """
 
-with open(r"c:\Users\pedro\Downloads\godot walker\godot-walker\walker\walker_ragdoll.gd", "w") as f:
+with open(Path(__file__).resolve().parents[1] / "walker" / "walker_ragdoll.gd", "w") as f:
     f.write(gdscript)
 
 print("Updated walker_ragdoll.gd successfully to use FBX visuals!")

@@ -26,13 +26,26 @@ defaults. Right: `--drive physx`.*
 
 ---
 
-## 1. Why the Legacy Project (`walker/`) Was Not a Faithful Transfer
+## Repository Layout
 
-Direct comparison between the legacy GDScript pipeline (preserved in the git
-history of `main`) and the official source/prefab extracted from
+| Path | Contents |
+|---|---|
+| `Scenes/`, `Scripts/` | The Godot C# project: scene, ragdoll, joint drives, PhysX-style solver, agent and HUD |
+| `models/` | The official `Walker.onnx` and the models trained in this project |
+| `Training/` | PPO training scripts, checkpoints and logs |
+| `Tests/` | ONNX contract and coordinate conversion checks |
+| `docs/` | Images used by this README |
+| `legacy/` | The earlier GDScript + `godot-rl` pipeline, as a standalone Godot project |
+
+---
+
+## 1. Why the Legacy Project (`legacy/`) Was Not a Faithful Transfer
+
+Direct comparison between the legacy GDScript pipeline (kept in [legacy/](legacy/README.md))
+and the official source/prefab extracted from
 `Unity-Technologies/ml-agents`:
 
-| Property | Legacy pipeline (`walker/`) | Official Unity ML-Agents (this implementation) |
+| Property | Legacy pipeline (`legacy/`) | Official Unity ML-Agents (this implementation) |
 |---|---|---|
 | ONNX Model | Locally exported (`pytorch 2.4.1`, `opset 17`) | Official `Walker.onnx` (`pytorch 1.8`, `opset 9`) |
 | Input Tensor | `obs [0, 226]` + `state_ins [0, 1]` | `obs_0 [0, 243]` |

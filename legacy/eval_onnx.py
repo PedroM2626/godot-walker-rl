@@ -1,18 +1,18 @@
-"""Eval do modelo ONNX do Walker + vídeo de métricas.
+"""Evaluate the Walker ONNX model + metrics video.
 
-Contrato: input 226 / output 66 (ver tests/test_obs_action_contract.py).
+Contract: input 226 / output 66 (see tests/test_obs_action_contract.py).
 
-Modos:
-  1. Estático + dummy (sempre funciona, sem Godot):
+Modes:
+  1. Static + dummy (always works, no Godot):
      python eval_onnx.py --model models/walker_model.onnx
-  2. Rollout live no .exe exportado (precisa godot-rl instalado):
+  2. Live rollout on the exported .exe (requires godot-rl):
      python eval_onnx.py --model models/walker_model.onnx --env "./Godot Walker.exe" --episodes 5 --csv-out results/eval.csv --video-out results/eval.mp4
-  3. Comparar com .zip SB3:
+  3. Compare against an SB3 .zip:
      python eval_onnx.py --model models/walker_model.onnx --sb3-model godot_walker_ppo.zip
 
-Vídeo: o env Godot não retorna pixels p/ Python, então --video-out salva um MP4
-das métricas (ações + rewards). Gameplay em vídeo = rode o .exe em ONNX_INFERENCE
-e capture com OBS / ffmpeg gdigrab.
+Video: the Godot env returns no pixels to Python, so --video-out saves an MP4
+of the metrics (actions + rewards). For gameplay video, run the .exe in ONNX_INFERENCE
+and capture it with OBS / ffmpeg gdigrab.
 """
 import argparse
 import csv
@@ -25,12 +25,12 @@ ACT_SIZE = 66
 
 
 def validate_static(model_path: Path) -> dict | None:
-    print(f"[eval] Modelo: {model_path} ({model_path.stat().st_size / 1024:.1f} KB)")
+    print(f"[eval] Model: {model_path} ({model_path.stat().st_size / 1024:.1f} KB)")
     try:
         import onnx
     except ImportError:
-        print("[eval] AVISO: pacote 'onnx' não instalado — pulando validação do grafo.")
-        print("       Instale com: pip install onnx onnxruntime")
+        print("[eval] WARNING: 'onnx' package not installed, skipping graph validation.")
+        print("       Install with: pip install onnx onnxruntime")
         return None
     model = onnx.load(str(model_path))
     onnx.checker.check_model(model)
@@ -43,17 +43,17 @@ def validate_static(model_path: Path) -> dict | None:
     ok_in = OBS_SIZE in flat_in or any(OBS_SIZE in dims for _, dims in inputs)
     ok_out = ACT_SIZE in flat_out or any(ACT_SIZE in dims for _, dims in outputs)
     if not ok_in:
-        print(f"[eval] ERRO: nenhuma dim de input == {OBS_SIZE}. Contrato quebrado!")
+        print(f"[eval] ERROR: no input dim == {OBS_SIZE}. Contract broken!")
         sys.exit(2)
     if not ok_out:
-        print(f"[eval] ERRO: nenhuma dim de output == {ACT_SIZE}. Contrato quebrado!")
+        print(f"[eval] ERROR: no output dim == {ACT_SIZE}. Contract broken!")
         sys.exit(2)
-    print(f"[eval] OK: contrato {OBS_SIZE}/{ACT_SIZE} confirmado no grafo.")
+    print(f"[eval] OK: {OBS_SIZE}/{ACT_SIZE} contract confirmed in the graph.")
     return {"inputs": inputs, "outputs": outputs}
 
 
 def dummy_inference(model_path: Path, n: int = 200):
-    """Roda N inferências com obs aleatória. Retorna array (n, 66)."""
+    """Run N inferences on random obs. Returns an (n, 66) array."""
     import numpy as np
 
     rng = np.random.default_rng(0)
@@ -62,7 +62,7 @@ def dummy_inference(model_path: Path, n: int = 200):
     try:
         import onnxruntime as ort
     except ImportError:
-        print("[eval] AVISO: 'onnxruntime' ausente — simulando ações uniformes [-1,1].")
+        print("[eval] WARNING: 'onnxruntime' missing, simulating uniform actions [-1,1].")
         acts = rng.uniform(-1, 1, size=(n, ACT_SIZE)).astype(np.float32)
         return acts, {"backend": "simulated", "latency_ms": 0.0}
 
@@ -78,7 +78,7 @@ def dummy_inference(model_path: Path, n: int = 200):
         out = sess.run(None, {in_name: o})[0]
         lat.append((time.perf_counter() - t0) * 1000)
         acts.append(out[0])
-    import numpy as np2  # noqa: F401  (mantém import explícito)
+    import numpy as np2  # noqa: F401  (keeps the import explicit)
     acts = np.array(acts, dtype=np.float32)
     stats = {
         "backend": "onnxruntime",
@@ -91,7 +91,7 @@ def dummy_inference(model_path: Path, n: int = 200):
 def check_actions(acts) -> bool:
     import numpy as np
 
-    print(f"[eval] actions shape: {acts.shape} (esperado (N, {ACT_SIZE}))")
+    print(f"[eval] actions shape: {acts.shape} (expected (N, {ACT_SIZE}))")
     assert acts.shape[1] == ACT_SIZE, "output != 66!"
     n_nan = int(np.isnan(acts).sum())
     n_inf = int(np.isinf(acts).sum())
@@ -102,8 +102,8 @@ def check_actions(acts) -> bool:
           f"move mean(a[64:66])={acts[:, 64:66].mean():+.3f}")
     ok = n_nan == 0 and n_inf == 0
     if acts.min() < -1.5 or acts.max() > 1.5:
-        print("[eval] AVISO: ações fora de [-1,1] — Sync.gd faz clamp, mas confira o export.")
-    print("[eval] dummy inference:", "OK" if ok else "FALHOU (NaN/Inf)")
+        print("[eval] WARNING: actions outside [-1,1]. Sync.gd clamps them, but check the export.")
+    print("[eval] dummy inference:", "OK" if ok else "FAILED (NaN/Inf)")
     return ok
 
 
@@ -112,12 +112,12 @@ def compare_sb3(sb3_path: Path, acts_onnx) -> None:
         from stable_baselines3 import PPO
         import numpy as np
     except Exception as e:
-        print(f"[eval] Pulando comparação SB3 (import falhou: {e})")
+        print(f"[eval] Skipping SB3 comparison (import failed: {e})")
         return
     try:
         model = PPO.load(str(sb3_path))
     except Exception as e:
-        print(f"[eval] Não consegui carregar {sb3_path}: {e}")
+        print(f"[eval] Could not load {sb3_path}: {e}")
         return
     import numpy as np
     rng = np.random.default_rng(1)
@@ -125,30 +125,30 @@ def compare_sb3(sb3_path: Path, acts_onnx) -> None:
     try:
         action, _ = model.predict(obs, deterministic=True)
     except Exception as e:
-        print(f"[eval] predict() falhou (esperado se obs for Dict vs Box): {e}")
+        print(f"[eval] predict() failed (expected if obs is Dict vs Box): {e}")
         return
     import numpy as _np
     a = _np.asarray(action).reshape(-1)
     print(f"[eval] SB3 predict shape={a.shape} min={a.min():.3f} max={a.max():.3f}")
     if a.shape[0] == ACT_SIZE:
         diff = float(_np.abs(a - acts_onnx[0]).mean())
-        print(f"[eval] |SB3 - ONNX| médio no mesmo seed-ish: {diff:.4f} (valores altos são normais: seeds diferem)")
+        print(f"[eval] mean |SB3 - ONNX| on a similar seed: {diff:.4f} (high values are normal: seeds differ)")
 
 
 def rollout_env(env_path: str, model_path: Path, episodes: int) -> list[dict]:
-    """Rollout manual ONNX vs Godot exe. Requer godot-rl + exe válido."""
+    """Manual ONNX rollout against the Godot exe. Requires godot-rl + a valid exe."""
     try:
         from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
         import numpy as np
         import onnxruntime as ort
     except ImportError as e:
-        print(f"[eval] Rollout pulado — dependência ausente: {e}")
-        print("       Instale: pip install godot-rl onnxruntime  (e use numpy<2 p/ SB3 2.3.2)")
+        print(f"[eval] Rollout skipped, missing dependency: {e}")
+        print("       Install: pip install godot-rl onnxruntime  (and use numpy<2 for SB3 2.3.2)")
         return []
     if not Path(env_path).exists():
-        print(f"[eval] Env não encontrado: {env_path}")
+        print(f"[eval] Env not found: {env_path}")
         return []
-    print(f"[eval] Conectando no env: {env_path} (suba o .exe / dê play no editor)...")
+    print(f"[eval] Connecting to env: {env_path} (start the .exe / press play in the editor)...")
     env = StableBaselinesGodotEnv(env_path=env_path, n_parallel=1, speedup=1)
     sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
@@ -183,11 +183,11 @@ def save_csv(results: list[dict], path: Path) -> None:
         w = csv.DictWriter(f, fieldnames=["episode", "reward", "length"])
         w.writeheader()
         w.writerows(results)
-    print(f"[eval] CSV salvo: {path}")
+    print(f"[eval] CSV saved: {path}")
 
 
 def save_metrics_video(acts, results: list[dict], path: Path) -> None:
-    """MP4 das métricas (não é gameplay — ver docstring)."""
+    """MP4 of the metrics (not gameplay, see the module docstring)."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -195,7 +195,7 @@ def save_metrics_video(acts, results: list[dict], path: Path) -> None:
         from matplotlib.animation import FuncAnimation
         import numpy as np
     except ImportError:
-        print("[eval] matplotlib ausente — pulando vídeo. pip install matplotlib imageio imageio-ffmpeg")
+        print("[eval] matplotlib missing, skipping video. pip install matplotlib imageio imageio-ffmpeg")
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(1, 2, figsize=(10, 4))
@@ -223,28 +223,28 @@ def save_metrics_video(acts, results: list[dict], path: Path) -> None:
     try:
         anim = FuncAnimation(fig, frame, frames=min(30, len(acts)), interval=200)
         anim.save(str(path), writer="ffmpeg", fps=5)
-        print(f"[eval] Vídeo de métricas salvo: {path}")
+        print(f"[eval] Metrics video saved: {path}")
     except Exception as e:
-        # Sem ffmpeg (pip install imageio imageio-ffmpeg): tenta GIF via pillow, senão PNG.
+        # No ffmpeg (pip install imageio imageio-ffmpeg): try a GIF via pillow, otherwise PNG.
         try:
             gif_path = path.with_suffix(".gif")
             anim.save(str(gif_path), writer="pillow", fps=5)
-            print(f"[eval] ffmpeg indisponível ({e}) — GIF salvo: {gif_path}")
-            print("       Para MP4: pip install imageio imageio-ffmpeg")
+            print(f"[eval] ffmpeg unavailable ({e}), GIF saved: {gif_path}")
+            print("       For MP4: pip install imageio imageio-ffmpeg")
         except Exception as e2:
             fallback = path.with_suffix(".png")
             frame(0)
             fig.savefig(str(fallback))
-            print(f"[eval] vídeo falhou ({e} / {e2}) — PNG salvo: {fallback}")
+            print(f"[eval] video failed ({e} / {e2}), PNG saved: {fallback}")
     finally:
         plt.close(fig)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Eval ONNX do Walker (contrato 226/66)")
+    ap = argparse.ArgumentParser(description="Walker ONNX eval (226/66 contract)")
     ap.add_argument("--model", type=str, default="models/walker_model.onnx")
     ap.add_argument("--sb3-model", type=str, default=None)
-    ap.add_argument("--env", type=str, default=None, help="Path do Godot Walker.exe p/ rollout live")
+    ap.add_argument("--env", type=str, default=None, help="Path to Godot Walker.exe for a live rollout")
     ap.add_argument("--episodes", type=int, default=3)
     ap.add_argument("--dummy-n", type=int, default=200)
     ap.add_argument("--video-out", type=str, default=None)
@@ -253,7 +253,7 @@ def main():
 
     model_path = Path(args.model)
     if not model_path.exists():
-        print(f"[eval] ERRO: modelo não encontrado: {model_path}")
+        print(f"[eval] ERROR: model not found: {model_path}")
         sys.exit(1)
 
     validate_static(model_path)
@@ -273,11 +273,11 @@ def main():
     if args.csv_out and results:
         save_csv(results, Path(args.csv_out))
     elif args.csv_out:
-        print("[eval] --csv-out ignorado (sem rollout).")
+        print("[eval] --csv-out ignored (no rollout).")
     if args.video_out:
         save_metrics_video(acts, results, Path(args.video_out))
 
-    print("[eval] DONE:", "OK" if ok else "COM PROBLEMAS")
+    print("[eval] DONE:", "OK" if ok else "WITH PROBLEMS")
     sys.exit(0 if ok else 3)
 
 

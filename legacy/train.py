@@ -7,8 +7,8 @@ from stable_baselines3.common.vec_env import VecMonitor
 from godot_rl.wrappers.stable_baselines_wrapper import StableBaselinesGodotEnv
 from godot_rl.core.godot_env import GodotEnv
 
-# 4 processos × 32 envs de ragdoll cada estouram os 60s padrão de accept()
-# na primeira carga (compilação de shaders + init de física). 300s é folgado.
+# 4 processes x 32 ragdoll envs each exceed the default 60s accept() timeout
+# on first load (shader compilation + physics init). 300s is comfortable.
 GodotEnv.DEFAULT_TIMEOUT = 300
 
 class MLflowLoggingCallback(BaseCallback):
@@ -79,16 +79,16 @@ def train():
 
         # 2. Hyperparameters
         hyperparams = {
-            "learning_rate": 0.0001,   # Reduzido de 0.0003 para parar de overshooting
+            "learning_rate": 0.0001,   # Reduced from 0.0003 to stop overshooting
             "n_steps": 2048,
-            "batch_size": 512,          # Aumentado de 256 para gradientes mais estáveis
-            "n_epochs": 10,            # Reduzido de 20: com episódios curtos, 20 epochs só re-ajusta queda
-            "gamma": 0.995,            # Mantido: com eps de ~7 steps o desconto é irrelevante; vale p/ quando sobreviver
+            "batch_size": 512,          # Increased from 256 for more stable gradients
+            "n_epochs": 10,            # Reduced from 20: with short episodes, 20 epochs just refit the fall
+            "gamma": 0.995,            # Kept: with ~7-step episodes the discount is irrelevant; matters once it survives
             "gae_lambda": 0.95,
-            "clip_range": 0.1,         # Reduzido de 0.2 para forçar updates menores
-            "ent_coef": 0.005,         # Aumentado para manter exploração saudável
-            "target_kl": 0.05,         # NOVO: para atualização antecipada se KL explodir
-            "log_std_init": -1.0,      # NOVO: std inicial ~0.37 (era 1.0) — ação inicial menos violenta
+            "clip_range": 0.1,         # Reduced from 0.2 to force smaller updates
+            "ent_coef": 0.005,         # Increased to keep healthy exploration
+            "target_kl": 0.05,         # NEW: stop the update early if KL explodes
+            "log_std_init": -1.0,      # NEW: initial std ~0.37 (was 1.0), less violent initial actions
             "total_timesteps": args.steps
         }
         
@@ -121,8 +121,8 @@ def train():
                     "ent_coef": hyperparams["ent_coef"],
                     "target_kl": hyperparams["target_kl"],
                     "gamma": hyperparams["gamma"],
-                    # SEM policy_kwargs aqui: no resume a arquitetura/std vêm dos
-                    # pesos salvos (ex.: checkpoint de junho); sobrescrever quebra o load.
+                    # NO policy_kwargs here: on resume the architecture/std come from the
+                    # saved weights (e.g. the June checkpoint); overriding them breaks the load.
                 },
                 tensorboard_log="./tensorboard_logs/"
             )

@@ -25,35 +25,35 @@ var joint_spring_values: Array = []
 var max_torque_magnitude: float = 100.0
 var max_spring_value: float = 10000.0
 
-@export var torque_multiplier: float = 2.0 # Reduzido de 5.0: 375 de torque com política aleatória arrebentava o ragdoll em <1s
+@export var torque_multiplier: float = 2.0 # Reduced from 5.0: 375 torque with a random policy tore the ragdoll apart in <1s
 @export var spring_multiplier: float = 1.0 # Matched to Unity
 var objective_distance: float = 20.0
 var objective_reach_distance: float = 2.25
-var progress_reward_scale: float = 0.1 # Denso: qualquer movimento p/ o alvo paga (era 0.03, fraco demais p/ guiar)
-var objective_reward_val: float = 10.0 # bem alta: chegar no alvo é o objetivo
+var progress_reward_scale: float = 0.1 # Dense: any movement toward the target pays (was 0.03, too weak to guide)
+var objective_reward_val: float = 10.0 # very high: reaching the target is the objective
 
-## --- Recompensa: vivo + postura + objetivo (SEM punir o estilo de locomoção) ---
-## Morte = qualquer parte que não seja pé encostando no chão (ver _on_body_part_entered).
-## 6: FootL, 9: FootR são os únicos contatos permitidos.
-@export var alive_bonus: float = 0.05 # por step vivo — 20 steps sobrevividos compensam 1 morte
-@export var death_penalty: float = 1.0 # ao morrer (uma vez, no step final, via is_done())
-@export var posture_reward_scale: float = 0.05 # tronco ereto (neutro quanto ao jeito de andar)
+## --- Reward: alive + posture + objective (NO penalty on locomotion style) ---
+## Death = any part other than a foot touching the floor (see _on_body_part_entered).
+## 6: FootL, 9: FootR are the only allowed contacts.
+@export var alive_bonus: float = 0.05 # per step alive; 20 survived steps offset 1 death
+@export var death_penalty: float = 1.0 # on death (once, on the final step, via is_done())
+@export var posture_reward_scale: float = 0.05 # upright torso (neutral about how it walks)
 
-## --- Estágio B3 (calibração do ambiente, SEM punição) ---
-## B1 e B2 ambos desmontam o crawler por motivos opostos: B1 ganha sobrevivência
-## mas não ensina a andar, B2 mata o apoio de joelhos num pulo impossível.
-## Aqui NÃO recompensamos "não tocar o chão" — só medimos. Eventos de morte no
-## fluxo B3 vão ser ignorados pelo registro e o episódio continua.
-## Calibration-only: o treino promotion/decisão usa esses logs depois.
+## --- Stage B3 (environment calibration, NO penalty) ---
+## B1 and B2 both break the crawler, for opposite reasons: B1 gains survival
+## but does not teach walking, B2 removes the knee support in one impossible jump.
+## Here we do NOT reward "not touching the floor", we only measure it. Death events in
+## the B3 flow are ignored by the logger and the episode continues.
+## Calibration only: the promotion/decision training uses these logs later.
 @export var strict_feet_death: bool = false
-@export var limb_contact_penalty: float = 0.0 # ZERO em B3
+@export var limb_contact_penalty: float = 0.0 # ZERO in B3
 var _limb_contact: bool = false
 var _limb_count_last_step: int = 0
-## Chave pública de calibração: últimos membros que tocaram o chão.
+## Public calibration key: last limbs that touched the floor.
 var contact_flags: Dictionary = {}
 
-## Escala de obs (substituto do VecNormalize, que quebraria o ONNX raw do Godot):
-## alvo chega dividido por 20, velocidades clipadas em ±10. Contrato 226/66 inalterado.
+## Observation scaling (replaces VecNormalize, which would break Godot's raw ONNX):
+## target is divided by 20, velocities clipped to ±10. 226/66 contract unchanged.
 const OBS_TARGET_SCALE: float = 20.0
 const OBS_VEL_CLAMP: float = 10.0
 
@@ -236,7 +236,7 @@ func _save_initial_state() -> void:
 
 
 # ============================================================
-# Observation Space: 226 values (CONTRATO CONGELADO — ver tests/test_obs_action_contract.py)
+# Observation Space: 226 values (FROZEN CONTRACT, see tests/test_obs_action_contract.py)
 # ============================================================
 # Per body part (16 parts, 13 values each = 208):
 #   - local position (3)
@@ -338,7 +338,7 @@ func get_obs() -> Dictionary:
 		obs.append(q_z)
 		obs.append(q_w)
 		
-		# Local Velocity (3) — clipada em ±OBS_VEL_CLAMP (flail gera picos que cegam o MLP)
+		# Local Velocity (3), clipped to ±OBS_VEL_CLAMP (flailing makes spikes that blind the MLP)
 		# Unity Vel = (Godot X, Godot Y, -Godot Z)
 		obs.append(clampf(local_vel.x, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
 		obs.append(clampf(local_vel.y, -OBS_VEL_CLAMP, OBS_VEL_CLAMP))
@@ -359,7 +359,7 @@ func get_obs() -> Dictionary:
 			obs.append(clamp(spring_val, 0.0, 1.0))
 	
 	# 3. Target relative position (3 values = 226 total)
-	# Normalizado por OBS_TARGET_SCALE (alvo spawn 10-20m >> resto da obs ~±2)
+	# Normalized by OBS_TARGET_SCALE (target spawns 10-20m away >> rest of obs ~±2)
 	var hips_body = body_parts[0] if body_parts.size() > 0 else null
 	if objective_node and hips_body:
 		var local_target_pos = hips_body.global_transform.inverse() * objective_node.global_position
@@ -512,16 +512,16 @@ func _apply_movement(forward_action: float, upward_action: float) -> void:
 func _on_body_part_entered(other_body: Node, part: RigidBody3D) -> void:
 	if other_body.name == "Floor" or other_body is StaticBody3D:
 		var part_idx = body_parts.find(part)
-		# 6: FootL, 9: FootR — pés nunca matam nem punem.
+		# 6: FootL, 9: FootR. Feet never kill or penalize.
 		if part_idx == 6 or part_idx == 9:
 			contact_flags["FootL" if part_idx == 6 else "FootR"] = true
 			return
-		# 0-3: Hips/Chest/Spine/Head — torso sempre mata (fail-safe físico).
+		# 0-3: Hips/Chest/Spine/Head. The torso always kills (physical fail-safe).
 		if part_idx >= 0 and part_idx <= 3:
 			done = true
 			contact_flags["TORSO"] = true
 		elif part_idx >= 0:
-			# Membros: NÃO matam, NÃO punem em B3. Só registram p/ o sensor.
+			# Limbs: do NOT kill, do NOT penalize in B3. Only recorded for the sensor.
 			var pn = body_parts[part_idx].name
 			contact_flags[pn] = true
 			_limb_contact = true
@@ -540,17 +540,17 @@ func get_reward() -> float:
 	if not hips_body or not head_body:
 		return step_reward
 
-	# 1. VIVO: bônus por cada step sem morrer — o principal sinal de "não caia".
-	# Como a morte encerra o episódio, sobreviver mais = mais bônus acumulado.
+	# 1. ALIVE: bonus for every step without dying, the main "do not fall" signal.
+	# Death ends the episode, so surviving longer = more accumulated bonus.
 	step_reward += alive_bonus
 
-	# 2. POSTURA: tronco ereto (neutro quanto ao jeito de andar).
+	# 2. POSTURE: upright torso (neutral about how it walks).
 	var chest_body = body_parts[1] if body_parts.size() > 1 else null
 	if chest_body:
 		var chest_up = chest_body.global_transform.basis.y.normalized()
 		step_reward += (chest_up.dot(Vector3.UP) - 1.0) * posture_reward_scale * 2.0
 
-	# 3. PROGRESSO até o alvo (vale para QUALQUER estilo de locomoção — sem punir o jeito).
+	# 3. PROGRESS toward the target (any locomotion style counts).
 	if objective_node:
 		var current_distance = hips_body.global_position.distance_to(objective_node.global_position)
 		var distance_delta = previous_distance_to_objective - current_distance
@@ -561,13 +561,13 @@ func get_reward() -> float:
 			step_reward += objective_reward_val
 			# Goal reached!
 
-	# 4. Velocidade p/ frente (neutra: só importa mover-se na direção certa).
+	# 4. Forward velocity (neutral: only moving in the right direction matters).
 	var velocity = hips_body.linear_velocity
 	var forward_dir = ragdoll_root.global_basis.z.normalized()
 	var forward_velocity = velocity.dot(forward_dir)
 	step_reward += clamp(forward_velocity * 0.1, 0.0, 1.0)
 
-	# 5. B3-CALIBRAÇÃO: sem penalidade. Registrar contatos neste step (só p/ nomeação).
+	# 5. B3 CALIBRATION: no penalty. Record this step's contacts (for naming only).
 	var _limbs_now := 0
 	for i in range(4, body_parts.size()):
 		if contact_flags.has(body_parts[i].name):
@@ -575,7 +575,7 @@ func get_reward() -> float:
 	_limb_count_last_step = _limbs_now
 	contact_flags.clear()
 
-	# 6. MORTE: penalidade e fim do episódio.
+	# 6. DEATH: penalty and end of episode.
 	if is_done():
 		step_reward -= death_penalty
 		

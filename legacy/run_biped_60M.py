@@ -1,10 +1,10 @@
-"""Treino resiliente do Walker bípede — teto de 60M steps TOTAIS (somados).
+"""Resilient biped Walker training, capped at 60M TOTAL steps (summed).
 
-- Começa do zero (reward biped mudou; checkpoint legado NÃO é usado).
-- Se cair (crash/energia), retoma do último checkpoints/walker_model_*_steps.zip
-  e treina só o restante até 60M.
-- Aborta se outro train.py já estiver rodando (evita 2 trainers no mesmo porto/GPU).
-- Uso:  venv\\Scripts\\python.exe -u run_biped_60M.py   (rode 1x, deixe rodando)
+- Starts from scratch (biped reward changed; the legacy checkpoint is NOT used).
+- If it dies (crash/power), resumes from the latest checkpoints/walker_model_*_steps.zip
+  and trains only the remainder up to 60M.
+- Aborts if another train.py is running (avoids 2 trainers on the same port/GPU).
+- Usage: venv\\Scripts\\python.exe -u run_biped_60M.py   (run once, leave it running)
 - Log:  training_biped_60M.log
 """
 import glob
@@ -63,30 +63,30 @@ def main() -> None:
     fh = open(LOG_FILE, "a", buffering=1)
     if os.path.exists(STOP_FILE):
         os.remove(STOP_FILE)
-        log("Arquivo STOP_TRAINING removido — novo treino iniciando.", fh)
+        log("STOP_TRAINING file removed, starting a new training run.", fh)
     other = another_trainer_running()
     if other:
-        log(f"ABORT: outro train.py já rodando (PID {other}). Mate-o antes.", fh)
+        log(f"ABORT: another train.py is running (PID {other}). Kill it first.", fh)
         return
 
     while True:
         if os.path.exists(STOP_FILE):
-            log("STOP_TRAINING detectado — encerrando sem retomar.", fh)
+            log("STOP_TRAINING detected, exiting without resuming.", fh)
             return
         cp, done_steps = latest_checkpoint()
         remaining = TOTAL_STEPS - done_steps
         if remaining <= 0:
-            log(f"DONE: {done_steps} >= {TOTAL_STEPS} steps totais.", fh)
+            log(f"DONE: {done_steps} >= {TOTAL_STEPS} total steps.", fh)
             return
 
         cmd = [sys.executable, "-u", "train.py",
                "--env", ENV_BIN, "--run-id", RUN_ID,
                "--n-parallel", str(N_PARALLEL), "--steps", str(remaining)]
         if cp:
-            log(f"Retomando de {cp} ({done_steps} steps). Faltam {remaining}.", fh)
+            log(f"Resuming from {cp} ({done_steps} steps). {remaining} left.", fh)
             cmd += ["--resume", cp]
         else:
-            log(f"Iniciando do zero. Meta total: {TOTAL_STEPS}.", fh)
+            log(f"Starting from scratch. Total goal: {TOTAL_STEPS}.", fh)
 
         log("CMD: " + " ".join(cmd), fh)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
@@ -98,15 +98,15 @@ def main() -> None:
             fh.flush()
         code = proc.wait()
         if code == 0:
-            # train.py saiu 0 = completou os steps pedidos neste leg.
-            # Recomputa; se ainda faltar (arredondamento), o loop continua.
+            # train.py exited 0 = completed the steps requested for this leg.
+            # Recompute; if steps are still missing (rounding), the loop continues.
             _, done2 = latest_checkpoint()
             if TOTAL_STEPS - done2 <= 0:
-                log("DONE: meta de 60M atingida.", fh)
+                log("DONE: 60M goal reached.", fh)
                 return
-            log(f"Leg terminou (exit 0) mas faltam {TOTAL_STEPS - done2}. Continuando...", fh)
+            log(f"Leg finished (exit 0) but {TOTAL_STEPS - done2} steps remain. Continuing...", fh)
         else:
-            log(f"train.py saiu com código {code}. Reiniciando em 15s...", fh)
+            log(f"train.py exited with code {code}. Restarting in 15s...", fh)
             time.sleep(15)
 
 
